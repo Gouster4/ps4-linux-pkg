@@ -20,8 +20,9 @@ ASSETS_DIR="${WORK_DIR}/multiboot-assets"
 PKG_OUT_DIR="${WORK_DIR}/pkg-out"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
 TMP_SCRIPTS="/tmp/wf_scripts"
+SSL_COMPAT_DIR="${TMP_SCRIPTS}/ssl-compat"
 
-mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
+mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package" "${SSL_COMPAT_DIR}"
 
 # --- 1. Parse config (linux.ini or *.inf) ---
 CFG_FILE=""
@@ -76,37 +77,57 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 [ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-# --- 3. Install host tools ---
+# --- 3. Install host tools & ensure libssl is resolvable by .NET ---
 if command -v apt-get >/dev/null 2>&1; then
-  if ! dpkg -s libssl3 >/dev/null 2>&1; then
-    sudo apt-get update
-    sudo apt-get install -y libssl3 || true
-  fi
   if ! command -v clang-18 >/dev/null 2>&1; then
     sudo apt-get update
     sudo apt-get install -y \
-      git curl unzip xz-utils zstd cpio file libc6-dev \
+      git curl unzip xz-utils zstd cpio file libc6-dev libssl3 libssl-dev \
       python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
+  elif ! dpkg -s libssl3 >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y libssl3 libssl-dev || true
   fi
 fi
 
-if command -v ldconfig >/dev/null 2>&1; then
-  if ! ldconfig -p 2>/dev/null | grep -q "libssl\.so"; then
-    SSL_REAL=$(find /lib /usr/lib -name "libssl.so*" -type f 2>/dev/null | head -n 1 || true)
-    CRY_REAL=$(find /lib /usr/lib -name "libcrypto.so*" -type f 2>/dev/null | head -n 1 || true)
-    if [ -n "${SSL_REAL}" ]; then
-      SSL_DIR=$(dirname "${SSL_REAL}")
-      [ -e "${SSL_DIR}/libssl.so.3" ] || sudo ln -sf "${SSL_REAL}" "${SSL_DIR}/libssl.so.3"
-      [ -e "${SSL_DIR}/libssl.so.1.1" ] || sudo ln -sf "${SSL_REAL}" "${SSL_DIR}/libssl.so.1.1"
+SSL_REAL=$(find /lib /usr/lib -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+CRY_REAL=$(find /lib /usr/lib -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+
+if [ -z "${SSL_REAL}" ] && command -v curl >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
+  for deb_url in \
+    "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.13-0ubuntu3.4_amd64.deb" \
+    "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.23_amd64.deb"
+  do
+    if curl -fsSL "$deb_url" -o "${TMP_SCRIPTS}/ssl_fallback.deb" 2>/dev/null; then
+      dpkg-deb -x "${TMP_SCRIPTS}/ssl_fallback.deb" "${TMP_SCRIPTS}/ssl_deb_root" || true
+      SSL_REAL=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+      CRY_REAL=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+      [ -n "${SSL_REAL}" ] && break
     fi
-    if [ -n "${CRY_REAL}" ]; then
-      CRY_DIR=$(dirname "${CRY_REAL}")
-      [ -e "${CRY_DIR}/libcrypto.so.3" ] || sudo ln -sf "${CRY_REAL}" "${CRY_DIR}/libcrypto.so.3"
-      [ -e "${CRY_DIR}/libcrypto.so.1.1" ] || sudo ln -sf "${CRY_REAL}" "${CRY_DIR}/libcrypto.so.1.1"
-    fi
-  fi
-  sudo ldconfig 2>/dev/null || true
+  done
 fi
+
+if [ -n "${SSL_REAL}" ]; then
+  SSL_RESOLVED=$(readlink -f "${SSL_REAL}")
+  ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/libssl.so"
+  ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/libssl.so.3"
+  ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/libssl.so.1.1"
+fi
+
+if [ -n "${CRY_REAL}" ]; then
+  CRY_RESOLVED=$(readlink -f "${CRY_REAL}")
+  ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/libcrypto.so"
+  ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/libcrypto.so.3"
+  ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/libcrypto.so.1.1"
+fi
+
+if [ -n "$(ls -A "${SSL_COMPAT_DIR}" 2>/dev/null)" ]; then
+  printf '%s\n' "${SSL_COMPAT_DIR}" | sudo tee /etc/ld.so.conf.d/pkgtool-ssl-compat.conf >/dev/null 2>&1 || true
+  sudo ldconfig 2>/dev/null || true
+  export LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:${LD_LIBRARY_PATH:-}"
+fi
+
+echo "SSL compat dir: ${SSL_COMPAT_DIR} (libssl=${SSL_REAL:-none}, libcrypto=${CRY_REAL:-none})"
 
 command -v clang-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
 command -v ld.lld-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
@@ -824,6 +845,7 @@ if "embed-payload.py" in txt:
 PY
 fi
 
+LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:${LD_LIBRARY_PATH:-}" \
 python3 "${ATV_REL}/build-release.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
   --template "${WORK_DIR}/prepared/template" \
