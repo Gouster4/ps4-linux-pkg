@@ -463,8 +463,30 @@ PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
+write_bundled_apps_h() {
+  local dst="$1"
+  cat > "$dst" <<'EOF'
+#pragma once
+#include <stdint.h>
+
+struct bundled_app {
+  const char *file;
+  const char *label;
+  uint64_t bytes;
+};
+
+#define BUNDLED_APP_COUNT 0
+#define BUNDLED_APP_BYTES 0ULL
+
+static const struct bundled_app bundled_apps[1] = {
+  { "", "", 0ULL }
+};
+EOF
+}
+
 [ -f "${ATV_REL}/image-metadata.h" ] || : > "${ATV_REL}/image-metadata.h"
-[ -f "${ATV_REL}/bundled-apps.h" ] || : > "${ATV_REL}/bundled-apps.h"
+write_bundled_apps_h "${ATV_REL}/bundled-apps.h"
+write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 [ -f "${ATV_REL}/bundled-apps.json" ] || printf '{"apps": []}\n' > "${ATV_REL}/bundled-apps.json"
 [ -f "${ATV_REL}/bundled-apps-image.json" ] || printf '{}\n' > "${ATV_REL}/bundled-apps-image.json"
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
@@ -707,6 +729,8 @@ mkdir -p "${WORK_DIR}/package/kexec"
 cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
 cp -f "${KEXEC_OUT_DIR}/kexec-images.h" "${WORK_DIR}/package/kexec-images.h"
 
+write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
+
 LOCAL_PAYLOAD_H="${WORK_DIR}/package/local-payload-image.h"
 write_payload_fallback_header() {
   cat > "${LOCAL_PAYLOAD_H}" <<'EOF'
@@ -765,7 +789,6 @@ if [ ! -f "${WORK_DIR}/package/boot-inputs.h" ]; then
 EOF
 fi
 
-# Prevent build-release.py from overwriting local-payload-image.h with a non-payload ELF when no PINNED_PAYLOAD_ELF is set
 if [ -z "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/build-release.py" ]; then
   python3 - "${ATV_REL}/build-release.py" <<'PY'
 import pathlib, sys
