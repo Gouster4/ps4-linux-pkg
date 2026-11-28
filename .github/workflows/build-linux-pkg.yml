@@ -184,8 +184,10 @@ jobs:
           sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils golang-go
 
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+          GO_PKG_DIR=$(find /tmp/create-fself -maxdepth 3 -name "*.go" -printf '%h\n' | head -n 1 || true)
+          test -n "$GO_PKG_DIR"
           (
-            cd /tmp/create-fself
+            cd "$GO_PKG_DIR"
             GO111MODULE=off go build -o /usr/local/bin/create-fself .
           )
           chmod +x /usr/local/bin/create-fself
