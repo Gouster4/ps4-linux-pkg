@@ -1,4 +1,4 @@
-name: Build and Release
+name: Build PS4 Linux Loader PKG
 
 on:
   workflow_dispatch:
