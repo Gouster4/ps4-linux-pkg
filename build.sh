@@ -138,19 +138,20 @@ ensure_libssl() {
   fi
 
   local ssl_real cry_real
-  ssl_real=$(find /lib /usr/lib /usr/local/lib -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-  cry_real=$(find /lib /usr/lib /usr/local/lib -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  ssl_real=$(find /lib /usr/lib /usr/local/lib -name "libssl.so*" -type f 2>/dev/null | head -n 1 || true)
+  cry_real=$(find /lib /usr/lib /usr/local/lib -name "libcrypto.so*" -type f 2>/dev/null | head -n 1 || true)
 
   if [ -z "${ssl_real}" ] && command -v curl >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
     for deb_url in \
+      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.2-0ubuntu1.19_amd64.deb" \
       "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.4_amd64.deb" \
-      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.13-0ubuntu3.4_amd64.deb" \
       "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.23_amd64.deb"
     do
       if curl -fsSL "$deb_url" -o "${TMP_SCRIPTS}/ssl_fallback.deb" 2>/dev/null; then
+        rm -rf "${TMP_SCRIPTS}/ssl_deb_root"
         dpkg-deb -x "${TMP_SCRIPTS}/ssl_fallback.deb" "${TMP_SCRIPTS}/ssl_deb_root" || true
-        ssl_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-        cry_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+        ssl_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libssl.so*" -type f 2>/dev/null | head -n 1 || true)
+        cry_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libcrypto.so*" -type f 2>/dev/null | head -n 1 || true)
         [ -n "${ssl_real}" ] && break
       fi
     done
@@ -158,20 +159,18 @@ ensure_libssl() {
 
   sudo mkdir -p /usr/local/lib
   if [ -n "${ssl_real}" ]; then
-    local ssl_resolved sname
-    ssl_resolved=$(readlink -f "${ssl_real}")
+    local sname
     for sname in libssl.so libssl.so.3 libssl.so.1.1; do
-      ln -sf "${ssl_resolved}" "${SSL_COMPAT_DIR}/${sname}"
-      sudo ln -sf "${ssl_resolved}" "/usr/local/lib/${sname}"
+      ln -sf "${ssl_real}" "${SSL_COMPAT_DIR}/${sname}"
+      sudo ln -sf "${ssl_real}" "/usr/local/lib/${sname}"
     done
   fi
 
   if [ -n "${cry_real}" ]; then
-    local cry_resolved cname
-    cry_resolved=$(readlink -f "${cry_real}")
+    local cname
     for cname in libcrypto.so libcrypto.so.3 libcrypto.so.1.1; do
-      ln -sf "${cry_resolved}" "${SSL_COMPAT_DIR}/${cname}"
-      sudo ln -sf "${cry_resolved}" "/usr/local/lib/${cname}"
+      ln -sf "${cry_real}" "${SSL_COMPAT_DIR}/${cname}"
+      sudo ln -sf "${cry_real}" "/usr/local/lib/${cname}"
     done
   fi
 
