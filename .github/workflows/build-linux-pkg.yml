@@ -252,23 +252,46 @@ jobs:
             cp -rf "$src"/. "$dst"/ 2>/dev/null || true
           }
 
+          flatten_sdk_wrappers() {
+            local root="${OO_PS4_TOOLCHAIN}"
+            local pass=0
+            while [ "$pass" -lt 4 ]; do
+              pass=$((pass + 1))
+              local moved=0
+              for sub in \
+                "${root}/OpenOrbis" \
+                "${root}/OpenOrbis-PS4-Toolchain" \
+                "${root}/openorbis" \
+                "${root}/ps4"
+              do
+                if [ -d "$sub" ]; then
+                  echo "Flattening wrapper directory: $sub -> $root"
+                  cp -rf "$sub"/. "$root"/ 2>/dev/null || true
+                  rm -rf "$sub"
+                  moved=1
+                fi
+              done
+              [ "$moved" -eq 0 ] && break
+            done
+          }
+
           unpack_nested_into_toolchain() {
             local search_dir="$1"
-            while IFS= read -r -d '' inner; do
-              echo "Unpacking nested archive: $inner"
-              rm -rf /tmp/wf_scripts/nested_tmp
-              extract_archive "$inner" /tmp/wf_scripts/nested_tmp
-              echo "Nested top-level items:"
-              ls -la /tmp/wf_scripts/nested_tmp
-              merge_tree /tmp/wf_scripts/nested_tmp "${OO_PS4_TOOLCHAIN}"
-              rm -f "$inner"
-              rm -rf /tmp/wf_scripts/nested_tmp
-            done < <(find "$search_dir" -maxdepth 2 -type f \( -name "*.tar.gz" -o -name "*.tgz" -o -name "*.tar.xz" -o -name "*.zip" \) -print0)
-
-            for sub in "${OO_PS4_TOOLCHAIN}/OpenOrbis-PS4-Toolchain" "${OO_PS4_TOOLCHAIN}/openorbis" "${OO_PS4_TOOLCHAIN}/ps4"; do
-              if [ -d "$sub" ]; then
-                merge_tree "$sub" "${OO_PS4_TOOLCHAIN}"
-              fi
+            local round=0
+            while [ "$round" -lt 4 ]; do
+              round=$((round + 1))
+              local found_any=0
+              while IFS= read -r -d '' inner; do
+                found_any=1
+                echo "Unpacking nested archive: $inner"
+                rm -rf /tmp/wf_scripts/nested_tmp
+                extract_archive "$inner" /tmp/wf_scripts/nested_tmp
+                merge_tree /tmp/wf_scripts/nested_tmp "${OO_PS4_TOOLCHAIN}"
+                rm -f "$inner"
+                rm -rf /tmp/wf_scripts/nested_tmp
+              done < <(find "$search_dir" -maxdepth 3 -type f \( -name "*.tar.gz" -o -name "*.tgz" -o -name "*.tar.xz" -o -name "*.zip" \) -print0)
+              flatten_sdk_wrappers
+              [ "$found_any" -eq 0 ] && break
             done
           }
 
@@ -307,7 +330,9 @@ jobs:
             fi
           fi
 
+          flatten_sdk_wrappers
           unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
+          flatten_sdk_wrappers
 
           python3 -c "import pathlib, sys; p = pathlib.Path(sys.argv[1]); lines = p.read_text(encoding=\"utf-8\", errors=\"replace\").splitlines(keepends=True); p.write_text(\"\".join((line[:len(line)-len(line.lstrip())] + \"pass  # skipped strict hash/asset check\\n\") if line.lstrip().startswith(\"assert \") else line for line in lines), encoding=\"utf-8\")" "$ATV_REL/build-release.py"
 
@@ -330,8 +355,8 @@ jobs:
             cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
           fi
 
-          echo "=== /opt/openorbis include & lib check ==="
-          ls -la "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib" || true
+          echo "=== /opt/openorbis top-level, include & lib check ==="
+          ls -la "${OO_PS4_TOOLCHAIN}" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib" || true
 
           python3 "$ATV_REL/prepare-build.py" \
             --sdk "${OO_PS4_TOOLCHAIN}" \
