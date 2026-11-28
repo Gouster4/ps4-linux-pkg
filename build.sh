@@ -77,7 +77,7 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 [ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-# --- 3. Install host tools, PIL, clang-18, and version-safe libssl compat ---
+# --- 3. Install host tools, PIL, clang-18/ld.lld-18, and version-safe libssl compat ---
 ensure_pil() {
   if python3 -c "from PIL import Image" >/dev/null 2>&1; then
     return 0
@@ -100,27 +100,33 @@ ensure_pil() {
 }
 
 ensure_clang_18() {
-  if command -v clang-18 >/dev/null 2>&1; then
-    return 0
-  fi
   if command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update || true
-    if apt-cache show clang-18 >/dev/null 2>&1; then
-      sudo apt-get install -y clang-18 lld-18 || true
-    else
-      ALT_CLANG=$(apt-cache pkgnames 2>/dev/null | grep -E '^clang-[0-9]+$' | sort -V | tail -n 1 || true)
-      ALT_LLD=$(apt-cache pkgnames 2>/dev/null | grep -E '^lld-[0-9]+$' | sort -V | tail -n 1 || true)
-      [ -n "${ALT_CLANG}" ] && sudo apt-get install -y "${ALT_CLANG}" "${ALT_LLD:-}" || sudo apt-get install -y clang lld || true
+    if ! command -v clang-18 >/dev/null 2>&1 || ! command -v ld.lld-18 >/dev/null 2>&1; then
+      sudo apt-get update || true
+      if apt-cache show clang-18 >/dev/null 2>&1; then
+        sudo apt-get install -y clang-18 || true
+      fi
+      if apt-cache show lld-18 >/dev/null 2>&1; then
+        sudo apt-get install -y lld-18 || true
+      else
+        ALT_LLD=$(apt-cache pkgnames 2>/dev/null | grep -E '^lld-[0-9]+$' | sort -V | tail -n 1 || true)
+        [ -n "${ALT_LLD}" ] && sudo apt-get install -y "${ALT_LLD}" || sudo apt-get install -y lld || true
+      fi
     fi
   fi
+
   if ! command -v clang-18 >/dev/null 2>&1; then
     FOUND_CLANG=$(command -v clang || find /usr/bin -name "clang-*" -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)
     if [ -n "${FOUND_CLANG}" ]; then
       sudo ln -sf "${FOUND_CLANG}" /usr/local/bin/clang-18
     fi
   fi
+
   if ! command -v ld.lld-18 >/dev/null 2>&1; then
-    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld-*" -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)
+    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld*" \( -type f -o -type l \) 2>/dev/null | sort -V | tail -n 1 || true)
+    if [ -z "${FOUND_LLD}" ] && command -v ld.bfd >/dev/null 2>&1; then
+      FOUND_LLD=$(command -v ld.bfd)
+    fi
     if [ -n "${FOUND_LLD}" ]; then
       sudo ln -sf "${FOUND_LLD}" /usr/local/bin/ld.lld-18
     fi
@@ -178,6 +184,7 @@ ensure_libssl() {
 if command -v apt-get >/dev/null 2>&1; then
   NEED_APT=0
   command -v clang-18 >/dev/null 2>&1 || NEED_APT=1
+  command -v ld.lld-18 >/dev/null 2>&1 || NEED_APT=1
   command -v gcc >/dev/null 2>&1 || NEED_APT=1
   command -v go >/dev/null 2>&1 || NEED_APT=1
   python3 -c "from PIL import Image" >/dev/null 2>&1 || NEED_APT=1
@@ -185,9 +192,14 @@ if command -v apt-get >/dev/null 2>&1; then
     sudo apt-get update || true
     BASE_PKGS=(git curl unzip xz-utils zstd cpio file libc6-dev python3 python3-pil make gcc g++ binutils golang-go)
     if apt-cache show clang-18 >/dev/null 2>&1; then
-      BASE_PKGS+=(clang-18 lld-18)
+      BASE_PKGS+=(clang-18)
     else
-      BASE_PKGS+=(clang lld)
+      BASE_PKGS+=(clang)
+    fi
+    if apt-cache show lld-18 >/dev/null 2>&1; then
+      BASE_PKGS+=(lld-18)
+    else
+      BASE_PKGS+=(lld)
     fi
     sudo apt-get install -y "${BASE_PKGS[@]}" || true
   fi
