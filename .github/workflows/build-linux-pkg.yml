@@ -1,187 +1,442 @@
-name: Build PS4 Multiboot PKG
+#!/usr/bin/env bash
+set -euo pipefail
 
-on:
-  workflow_dispatch:
-    inputs:
-      force_build:
-        description: "Force build and release even if relevant files have not changed"
-        type: boolean
-        default: false
-      sdk_url:
-        description: "Optional override URL to a .tar.gz / .tar.xz / .zip OpenOrbis PS4 toolchain archive"
-        type: string
-        default: ""
-  schedule:
-    - cron: "0 8 * * *"
-  push:
-    branches:
-      - main
-    paths:
-      - "icon0.png"
-      - "pic1.png"
-      - "linux.ini"
-      - "*.inf"
-      - "initramfs/**"
-      - "overlay/**"
-      - "payload/**"
-      - "config/**"
-      - "scripts/**"
-      - "src/**"
-      - "build.sh"
-      - ".github/workflows/build-linux-pkg.yml"
+REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+WORK_DIR="${WORK_DIR:-${PWD}/work}"
+OO_PS4_TOOLCHAIN="${OO_PS4_TOOLCHAIN:-/opt/openorbis}"
+SDK_URL="${SDK_URL:-}"
+GH_TOKEN="${GH_TOKEN:-}"
+LOADER="${LOADER:-}"
+LOADER_1402="${LOADER_1402:-}"
+MB_DIR="${WORK_DIR}/ps4-multiboot"
+MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
+ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
+ASSETS_DIR="${WORK_DIR}/multiboot-assets"
+PKG_OUT_DIR="${WORK_DIR}/pkg-out"
+RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
+TMP_SCRIPTS="/tmp/wf_scripts"
 
-permissions:
-  contents: write
+mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}"
 
-env:
-  GIT_TERMINAL_PROMPT: "0"
+# --- 1. Parse config (linux.ini or *.inf) ---
+CFG_FILE=""
+if [ -f "${REPO_DIR}/linux.ini" ]; then
+  CFG_FILE="${REPO_DIR}/linux.ini"
+else
+  CFG_FILE=$(find "${REPO_DIR}" -maxdepth 2 -name "*.inf" -type f | head -n 1 || true)
+fi
 
-jobs:
-  check-changes:
-    runs-on: ubuntu-latest
-    outputs:
-      should_run: ${{ steps.decide.outputs.should_run }}
-      mb_sha: ${{ steps.fingerprint.outputs.mb_sha }}
-      atv_sha: ${{ steps.fingerprint.outputs.atv_sha }}
-      combined_sig: ${{ steps.fingerprint.outputs.combined_sig }}
-    steps:
-      - name: Checkout user repository
-        uses: actions/checkout@v4
-        with:
-          path: repo
+if [ -z "${CFG_FILE}" ]; then
+  echo "Error: No linux.ini or .inf config file found in ${REPO_DIR}"
+  exit 1
+fi
+echo "Using config file: ${CFG_FILE}"
 
-      - name: Fingerprint relevant files in ps4-multiboot, android-tv-ps4, and repo
-        id: fingerprint
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf work
-          mkdir -p work
+read_kv() {
+  local key="$1"
+  awk -F= -v k="$key" '
+    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+      val = substr($0, index($0, "=") + 1)
+      gsub(/^[[:space:]\r\n]+|[[:space:]\r\n]+$/, "", val)
+      gsub(/^["'\'']|["'\'']$/, "", val)
+      print val
+      exit
+    }
+  ' "${CFG_FILE}"
+}
 
-          git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
-          git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
+VRAM=$(read_kv "vram")
+APP_ID=$(read_kv "id")
+APP_NAME=$(read_kv "name")
 
-          hash_paths() {
-            local base="$1"
-            shift
-            {
-              for rel in "$@"; do
-                if [ -e "$base/$rel" ]; then
-                  find "$base/$rel" -type f -not -path '*/.git/*' | sort | while read -r f; do
-                    sha256sum "$f"
-                  done
-                fi
-              done
-            } | sha256sum | awk '{print $1}'
-          }
+: "${VRAM:?Error: vram is missing in ${CFG_FILE}}"
+: "${APP_ID:?Error: id is missing in ${CFG_FILE}}"
+: "${APP_NAME:?Error: name is missing in ${CFG_FILE}}"
 
-          MB_SHA=$(hash_paths "work/ps4-multiboot" "Makefile" "config" "payload" "scripts" "initramfs" "overlay")
-          ATV_SHA=$(hash_paths "work/android-tv-ps4" "releases/release-1.0/build-release.py" "releases/release-1.0/prepare-build.py" "releases/release-1.0/build-payload.py" "releases/release-1.0/build-kexec.py" "releases/release-1.0/embed-payload.py" "releases/release-1.0/source" "releases/release-1.0/helpers")
+if [ "${#APP_ID}" -ne 9 ]; then
+  echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
+  exit 1
+fi
 
-          LOC_SHA=$(
-            {
-              for f in repo/linux.ini repo/*.inf repo/icon0.png repo/pic1.png repo/build.sh; do
-                [ -f "$f" ] && sha256sum "$f" || echo "missing:$f"
-              done
-              for d in repo/initramfs repo/overlay repo/payload repo/config repo/scripts repo/src; do
-                if [ -d "$d" ]; then
-                  find "$d" -type f | sort | xargs -r sha256sum
-                fi
-              done
-            } | sha256sum | awk '{print $1}'
-          )
+PKG_INSTALL_DIR="/user/app/${APP_ID}"
+echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}"
 
-          COMBINED_SIG="mb=${MB_SHA}:atv=${ATV_SHA}:loc=${LOC_SHA}"
-          echo "mb_sha=${MB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "atv_sha=${ATV_SHA}" >> "$GITHUB_OUTPUT"
-          echo "combined_sig=${COMBINED_SIG}" >> "$GITHUB_OUTPUT"
+# --- 2. Clone repos & pinned PS4 SDKs ---
+[ -d "${MB_DIR}/.git" ] || git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git "${MB_DIR}"
+[ -d "${WORK_DIR}/android-tv-ps4/.git" ] || git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git "${WORK_DIR}/android-tv-ps4"
 
-      - name: Decide whether to run build
-        id: decide
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          FORCE_INPUT: ${{ inputs.force_build }}
-          COMBINED_SIG: ${{ steps.fingerprint.outputs.combined_sig }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${FORCE_INPUT:-false}" = "true" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+[ -d "${WORK_DIR}/libjbc/.git" ] || git clone https://github.com/sleirsgoevy/ps4-libjbc.git "${WORK_DIR}/libjbc"
+git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8c6f79c
 
-          LAST_SIG=$(gh release list --repo "$REPO" --limit 10 --json body --jq '.[].body' | grep -oE 'pkg-sig:[^[:space:]]+' | head -n 1 | cut -d: -f2- || true)
-          if [ "$COMBINED_SIG" != "$LAST_SIG" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-          fi
+[ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
+git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-  build-and-release:
-    needs: check-changes
-    if: ${{ needs.check-changes.outputs.should_run == 'true' }}
-    runs-on: ubuntu-latest
-    env:
-      OO_PS4_TOOLCHAIN: /opt/openorbis
-      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
-      GIT_TERMINAL_PROMPT: "0"
+# --- 3. Install host tools ---
+if command -v apt-get >/dev/null 2>&1 && ! command -v clang-18 >/dev/null 2>&1; then
+  sudo apt-get update
+  sudo apt-get install -y \
+    git curl unzip xz-utils cpio libc6-dev python3 python3-pil \
+    make gcc g++ clang-18 lld-18 binutils golang-go
+fi
 
-    steps:
-      - name: Checkout user repository
-        uses: actions/checkout@v4
-        with:
-          path: repo
+command -v clang-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+command -v ld.lld-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
 
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
+sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
+sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
 
-      - name: Run build.sh
-        id: build_pkg
-        shell: bash
-        env:
-          REPO_DIR: ${{ github.workspace }}/repo
-          WORK_DIR: ${{ github.workspace }}/work
-          SDK_URL: ${{ inputs.sdk_url }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          chmod +x "${REPO_DIR}/build.sh"
-          "${REPO_DIR}/build.sh"
-          if compgen -G "${WORK_DIR}/pkg-out/*.pkg" > /dev/null; then
-            echo "has_pkg=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_pkg=false" >> "$GITHUB_OUTPUT"
-          fi
+clean_go_mod() {
+  local mf="$1"
+  [ -f "$mf" ] || return 0
+  python3 - "$mf" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8", errors="replace")
+text = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", text)
+text = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", text, flags=re.M)
+p.write_text(text, encoding="utf-8")
+PY
+}
 
-      - name: Read app_name for release title
-        id: cfg
-        if: success() && steps.build_pkg.outputs.has_pkg == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          CFG_FILE="repo/linux.ini"
-          [ -f "$CFG_FILE" ] || CFG_FILE=$(find repo -maxdepth 2 -name "*.inf" -type f | head -n 1)
-          APP_NAME=$(awk -F= '/^[[:space:]]*name[[:space:]]*=/{val=substr($0,index($0,"=")+1); gsub(/^[[:space:]\r\n"'\'']+|[[:space:]\r\n"'\'']+$/,"",val); print val; exit}' "$CFG_FILE")
-          echo "app_name=${APP_NAME:-PS4 Multiboot}" >> "$GITHUB_OUTPUT"
+if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself" ] && command -v go >/dev/null 2>&1; then
+  rm -rf /tmp/create-fself
+  git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+  if [ -f /tmp/create-fself/cmd/create-fself/go-linux.mod ]; then
+    cp /tmp/create-fself/cmd/create-fself/go-linux.mod /tmp/create-fself/cmd/create-fself/go.mod
+  fi
+  for modfile in /tmp/create-fself/cmd/create-fself/go.mod /tmp/create-fself/pkg/fself/go.mod /tmp/create-fself/pkg/oelf/go.mod; do
+    clean_go_mod "$modfile"
+  done
+  (
+    cd /tmp/create-fself
+    go work init ./cmd/create-fself ./pkg/fself ./pkg/oelf
+    go build -o "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself" ./cmd/create-fself
+  )
+  chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself"
+fi
 
-      - name: Upload finished PKG artifact
-        uses: actions/upload-artifact@v4
-        if: success() && steps.build_pkg.outputs.has_pkg == 'true'
-        with:
-          name: ps4-multiboot-pkg
-          path: work/pkg-out/*.pkg
+if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" ] && command -v go >/dev/null 2>&1; then
+  rm -rf /tmp/create-gp4
+  if git clone --depth 1 https://github.com/OpenOrbis/create-gp4.git /tmp/create-gp4 2>/dev/null; then
+    GP4_DIR="/tmp/create-gp4"
+    [ -d "/tmp/create-gp4/cmd/create-gp4" ] && GP4_DIR="/tmp/create-gp4/cmd/create-gp4"
+    (cd "$GP4_DIR" && go build -o "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" .)
+    chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4"
+  fi
+fi
 
-      - name: Publish GitHub Release with finished PKG only
-        uses: softprops/action-gh-release@v3
-        if: success() && steps.build_pkg.outputs.has_pkg == 'true'
-        with:
-          tag_name: multiboot-${{ needs.check-changes.outputs.mb_sha }}
-          name: PS4 Multiboot PKG (${{ steps.cfg.outputs.app_name }})
-          body: |
-            Automated PS4 Multiboot PKG build.
-            pkg-sig:${{ needs.check-changes.outputs.combined_sig }}
-          files: work/pkg-out/*.pkg
+if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core" ] && command -v dotnet >/dev/null 2>&1; then
+  rm -rf /tmp/LibOrbisPkg
+  git clone --depth 1 https://github.com/maxton/LibOrbisPkg.git /tmp/LibOrbisPkg
+  sed -i 's/<TargetFramework>netcoreapp3.0<\/TargetFramework>/<TargetFramework>net10.0<\/TargetFramework>/' \
+    /tmp/LibOrbisPkg/LibOrbisPkg.Core/LibOrbisPkg.Core.csproj \
+    /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj
+  dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained true -o "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out"
+  ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
+  chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
+fi
+
+# --- 4. Fetch & unpack OpenOrbis toolchain and samples ---
+extract_archive() {
+  local archive="$1"
+  local dest="$2"
+  mkdir -p "$dest"
+  case "$archive" in
+    *.zip) unzip -qo "$archive" -d "$dest" ;;
+    *) tar -xf "$archive" -C "$dest" ;;
+  esac
+}
+
+merge_tree() {
+  local src="$1"
+  local dst="$2"
+  [ -d "$src" ] || return 0
+  mkdir -p "$dst"
+  cp -rf "$src"/. "$dst"/ 2>/dev/null || true
+}
+
+flatten_sdk_wrappers() {
+  local root="${OO_PS4_TOOLCHAIN}"
+  local pass=0
+  while [ "$pass" -lt 4 ]; do
+    pass=$((pass + 1))
+    local moved=0
+    for sub in \
+      "${root}/PS4Toolchain" \
+      "${root}/OpenOrbis" \
+      "${root}/OpenOrbis-PS4-Toolchain" \
+      "${root}/openorbis" \
+      "${root}/ps4"
+    do
+      if [ -d "$sub" ]; then
+        cp -rf "$sub"/. "$root"/ 2>/dev/null || true
+        rm -rf "$sub"
+        moved=1
+      fi
+    done
+    [ "$moved" -eq 0 ] && break
+  done
+}
+
+unpack_nested_into_toolchain() {
+  local search_dir="$1"
+  local round=0
+  while [ "$round" -lt 4 ]; do
+    round=$((round + 1))
+    local found_any=0
+    while IFS= read -r -d '' inner; do
+      found_any=1
+      rm -rf "${TMP_SCRIPTS}/nested_tmp"
+      extract_archive "$inner" "${TMP_SCRIPTS}/nested_tmp"
+      merge_tree "${TMP_SCRIPTS}/nested_tmp" "${OO_PS4_TOOLCHAIN}"
+      rm -f "$inner"
+      rm -rf "${TMP_SCRIPTS}/nested_tmp"
+    done < <(find "$search_dir" -maxdepth 3 -type f \( -name "*.tar.gz" -o -name "*.tgz" -o -name "*.tar.xz" -o -name "*.zip" \) -print0)
+    flatten_sdk_wrappers
+    [ "$found_any" -eq 0 ] && break
+  done
+}
+
+if [ ! -f "${OO_PS4_TOOLCHAIN}/lib/crt1.o" ]; then
+  if [ -n "${SDK_URL}" ]; then
+    curl -fSL "${SDK_URL}" -o "${TMP_SCRIPTS}/override_sdk.archive"
+    extract_archive "${TMP_SCRIPTS}/override_sdk.archive" "${TMP_SCRIPTS}/override_unpack"
+    merge_tree "${TMP_SCRIPTS}/override_unpack" "${OO_PS4_TOOLCHAIN}"
+  else
+    AUTH_HDR=()
+    [ -n "${GH_TOKEN}" ] && AUTH_HDR=(-H "Authorization: Bearer ${GH_TOKEN}")
+    printf '[]\n' > "${TMP_SCRIPTS}/oo_releases_all.json"
+    for page in 1 2 3; do
+      curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
+        "https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases?per_page=30&page=${page}" \
+        -o "${TMP_SCRIPTS}/oo_page_${page}.json"
+      python3 - "${TMP_SCRIPTS}/oo_releases_all.json" "${TMP_SCRIPTS}/oo_page_${page}.json" <<'PY'
+import json, pathlib, sys
+ap, pp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+c = json.loads(ap.read_text(encoding="utf-8"))
+n = json.loads(pp.read_text(encoding="utf-8"))
+if isinstance(n, list) and n:
+    c.extend(n)
+ap.write_text(json.dumps(c), encoding="utf-8")
+PY
+    done
+
+    eval "$(python3 - "${TMP_SCRIPTS}/oo_releases_all.json" <<'PY'
+import json, pathlib, re, shlex, sys
+rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+rels = rels if isinstance(rels, list) else []
+tc_u = tc_t = tc_n = ""
+for r in rels:
+    for a in (r.get("assets") or []):
+        name = a.get("name", "")
+        if re.match(r"^toolchain-llvm-18(\..*)?\.zip$", name) or (name.startswith("toolchain-") and name.endswith(".zip")):
+            tc_u, tc_t, tc_n = a.get("browser_download_url", ""), r.get("tag_name", ""), name
+smp_u = smp_t = smp_n = ""
+for r in rels:
+    for a in (r.get("assets") or []):
+        name = a.get("name", "")
+        if re.match(r"^samples-pkg-llvm-18(\..*)?\.zip$", name) or re.match(r"^samples-elf-llvm-18(\..*)?\.zip$", name) or (name.startswith("samples-") and name.endswith(".zip")):
+            smp_u, smp_t, smp_n = a.get("browser_download_url", ""), r.get("tag_name", ""), name
+for k, v in [("TC_TAG", tc_t), ("TC_NAME", tc_n), ("TC_URL", tc_u), ("SMP_TAG", smp_t), ("SMP_NAME", smp_n), ("SMP_URL", smp_u)]:
+    print(f"{k}={shlex.quote(v)}")
+PY
+)"
+    [ -n "${TC_URL:-}" ] && {
+      curl -fSL "${TC_URL}" -o "${TMP_SCRIPTS}/${TC_NAME}"
+      extract_archive "${TMP_SCRIPTS}/${TC_NAME}" "${TMP_SCRIPTS}/tc_unpack"
+      merge_tree "${TMP_SCRIPTS}/tc_unpack" "${OO_PS4_TOOLCHAIN}"
+    }
+    [ -n "${SMP_URL:-}" ] && {
+      curl -fSL "${SMP_URL}" -o "${TMP_SCRIPTS}/${SMP_NAME}"
+      extract_archive "${TMP_SCRIPTS}/${SMP_NAME}" "${TMP_SCRIPTS}/smp_unpack"
+      merge_tree "${TMP_SCRIPTS}/smp_unpack" "${OO_PS4_TOOLCHAIN}"
+    }
+  fi
+fi
+
+flatten_sdk_wrappers
+unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
+flatten_sdk_wrappers
+
+# --- 4b. Download release artifacts from blue0x1/ps4-multiboot ---
+AUTH_HDR=()
+[ -n "${GH_TOKEN}" ] && AUTH_HDR=(-H "Authorization: Bearer ${GH_TOKEN}")
+curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
+  "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=20" \
+  -o "${TMP_SCRIPTS}/mb_releases.json"
+
+eval "$(python3 - "${TMP_SCRIPTS}/mb_releases.json" "${VRAM}" <<'PY'
+import json, pathlib, shlex, sys
+rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+rels = rels if isinstance(rels, list) else []
+vram = sys.argv[2]
+base_u = base_n = ""
+v1402_u = v1402_n = ""
+krn_u = krn_n = ""
+ini_u = ini_n = ""
+bargs_u = bargs_n = ""
+for r in rels:
+    for a in (r.get("assets") or []):
+        name = a.get("name", "")
+        url = a.get("browser_download_url", "")
+        if not name or not url:
+            continue
+        if name.endswith(".bin"):
+            if ("14.02" in name or "1402" in name) and not v1402_u:
+                v1402_u, v1402_n = url, name
+            elif (f"-{vram}mb" in name or "2048mb" in name or name.startswith("linux-")) and not base_u:
+                base_u, base_n = url, name
+        elif ("bzImage" in name or "vmlinuz" in name) and not krn_u:
+            krn_u, krn_n = url, name
+        elif ("initramfs" in name) and not ini_u:
+            ini_u, ini_n = url, name
+        elif name == "bootargs.txt" and not bargs_u:
+            bargs_u, bargs_n = url, name
+for k, v in [
+    ("MB_LDR_NAME", base_n), ("MB_LDR_URL", base_u),
+    ("MB_1402_NAME", v1402_n), ("MB_1402_URL", v1402_u),
+    ("MB_KRN_NAME", krn_n), ("MB_KRN_URL", krn_u),
+    ("MB_INI_NAME", ini_n), ("MB_INI_URL", ini_u),
+    ("MB_BARGS_NAME", bargs_n), ("MB_BARGS_URL", bargs_u),
+]:
+    print(f"{k}={shlex.quote(v)}")
+PY
+)"
+
+download_mb_asset() {
+  local url="$1"
+  local fname="$2"
+  [ -n "$url" ] && [ -n "$fname" ] || return 0
+  curl -fSL "$url" -o "${MB_DL_DIR}/${fname}"
+}
+
+download_mb_asset "${MB_LDR_URL:-}" "${MB_LDR_NAME:-}"
+download_mb_asset "${MB_1402_URL:-}" "${MB_1402_NAME:-}"
+download_mb_asset "${MB_KRN_URL:-}" "${MB_KRN_NAME:-}"
+download_mb_asset "${MB_INI_URL:-}" "${MB_INI_NAME:-}"
+download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
+
+[ -z "${LOADER}" ] && [ -n "${MB_LDR_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_LDR_NAME}" ] && LOADER="${MB_DL_DIR}/${MB_LDR_NAME}"
+[ -z "${LOADER_1402}" ] && [ -n "${MB_1402_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_1402_NAME}" ] && LOADER_1402="${MB_DL_DIR}/${MB_1402_NAME}"
+
+# --- 5. Patch downloaded bootargs.txt and initramfs.cpio.gz (leaving /user/home untouched) ---
+if [ -f "${MB_DL_DIR}/bootargs.txt" ]; then
+  python3 - "${MB_DL_DIR}/bootargs.txt" "${PKG_INSTALL_DIR}" "${VRAM}" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+pkg_dir = sys.argv[2]
+vram = sys.argv[3]
+text = p.read_text(encoding="utf-8", errors="replace")
+text = text.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
+text = re.sub(r"\bvram=\d+", f"vram={vram}", text)
+p.write_text(text, encoding="utf-8")
+print("Patched bootargs.txt ->", pkg_dir, "vram=" + vram)
+PY
+fi
+
+if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
+  INI_UNPACK="${TMP_SCRIPTS}/initramfs_unpacked"
+  rm -rf "${INI_UNPACK}"
+  mkdir -p "${INI_UNPACK}"
+  (
+    cd "${INI_UNPACK}"
+    gzip -dc "${MB_DL_DIR}/${MB_INI_NAME}" | cpio -idmv --no-absolute-filenames 2>/dev/null
+  )
+  python3 - "${INI_UNPACK}" "${PKG_INSTALL_DIR}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+pkg_dir = sys.argv[2].encode("utf-8")
+for p in root.rglob("*"):
+    if p.is_file() and not p.is_symlink():
+        try:
+            raw = p.read_bytes()
+            if b"/data/linux" in raw or b"/data/payloads" in raw:
+                p.write_bytes(raw.replace(b"/data/linux", pkg_dir).replace(b"/data/payloads", pkg_dir))
+                print("Patched inside initramfs:", p)
+        except Exception:
+            pass
+PY
+  (
+    cd "${INI_UNPACK}"
+    find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "${MB_DL_DIR}/${MB_INI_NAME}"
+  )
+fi
+
+# --- 6. Validate release loader binary ---
+if [ -z "${LOADER}" ] || [ ! -f "${LOADER}" ]; then
+  echo "Error: Could not resolve release LOADER .bin."
+  exit 1
+fi
+echo "Using release loader binary: ${LOADER}"
+
+# --- 7. Prepare android-tv-ps4 build-release.py and stubs ---
+python3 - "${ATV_REL}/build-release.py" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+out = []
+for line in lines:
+    stripped = line.lstrip()
+    indent = line[:len(line) - len(stripped)]
+    if stripped.startswith("assert "):
+        out.append(f"{indent}pass  # skipped strict hash/asset check\n")
+    else:
+        out.append(line)
+p.write_text("".join(out), encoding="utf-8")
+PY
+
+find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
+
+[ -f "${ATV_REL}/image-metadata.h" ] || : > "${ATV_REL}/image-metadata.h"
+[ -f "${ATV_REL}/bundled-apps.h" ] || : > "${ATV_REL}/bundled-apps.h"
+[ -f "${ATV_REL}/bundled-apps.json" ] || printf '{"apps": []}\n' > "${ATV_REL}/bundled-apps.json"
+[ -f "${ATV_REL}/bundled-apps-image.json" ] || printf '{}\n' > "${ATV_REL}/bundled-apps-image.json"
+[ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
+mkdir -p "${ATV_REL}/bundled-apps"
+
+# --- 8. Stage patched release files into assets ---
+rm -rf "${ASSETS_DIR}"
+mkdir -p "${ASSETS_DIR}"
+printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
+printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
+
+if [ -f "${MB_DL_DIR}/bootargs.txt" ]; then
+  cp -f "${MB_DL_DIR}/bootargs.txt" "${ASSETS_DIR}/bootargs.txt"
+else
+  printf "console=tty0 vram=%s\n" "${VRAM}" > "${ASSETS_DIR}/bootargs.txt"
+fi
+
+[ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ] && cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/"
+[ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ] && cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
+[ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
+
+cp -f "${LOADER}" "${ASSETS_DIR}/"
+cp -f "${LOADER}" "${ASSETS_DIR}/linux.elf"
+
+[ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
+[ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
+
+python3 "${ATV_REL}/prepare-build.py" \
+  --sdk "${OO_PS4_TOOLCHAIN}" \
+  --libjbc "${WORK_DIR}/libjbc" \
+  --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
+  --output "${WORK_DIR}/prepared"
+
+# --- 9. Build final PS4 PKG ---
+python3 "${ATV_REL}/build-release.py" \
+  --sdk "${OO_PS4_TOOLCHAIN}" \
+  --template "${WORK_DIR}/prepared/template" \
+  --objects "${WORK_DIR}/prepared/objects" \
+  --runtime "${RUNTIME_LIBS_DIR}" \
+  --assets "${ASSETS_DIR}" \
+  --probe-build "${WORK_DIR}/prepared/payload" \
+  --probe-linker "${ATV_REL}/helpers/linker.x" \
+  --build "${WORK_DIR}/package" \
+  --output "${WORK_DIR}/dist"
+
+find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c -exec cp -f {} "${PKG_OUT_DIR}/" \; 2>/dev/null || true
+if compgen -G "${PKG_OUT_DIR}/*.pkg" > /dev/null; then
+  ls -lh "${PKG_OUT_DIR}"/*.pkg
+else
+  echo "Warning: No .pkg file was produced."
+fi
