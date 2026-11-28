@@ -59,67 +59,14 @@ jobs:
           RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" || echo "[]")
 
-          REL_JSON="$RELEASE_JSON" python3 -c '
-import json, os, pathlib
-
-raw = os.environ.get("REL_JSON", "[]")
-try:
-    data = json.loads(raw)
-except Exception:
-    data = []
-
-tag = "v1.0.0"
-if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):
-    tag = str(data[0]["tag_name"]).strip()
-
-pathlib.Path("/tmp/wf_scripts/tag_name.txt").write_text(tag, encoding="utf-8")
-'
+          python3 -c 'import json, os, pathlib; raw = os.environ.get("REL_JSON", "[]"); data = json.loads(raw) if raw.strip() else []; tag = str(data[0]["tag_name"]).strip() if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name") else "v1.0.0"; pathlib.Path("/tmp/wf_scripts/tag_name.txt").write_text(tag, encoding="utf-8")'
           TAG_NAME=$(cat /tmp/wf_scripts/tag_name.txt)
 
-          SFO_VER=$(TAG_STR="$TAG_NAME" python3 -c '
-import os, re
-raw = os.environ.get("TAG_STR", "")
-m = re.search(r"(\d+)\.(\d+)", raw)
-print(f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00")
-')
+          SFO_VER=$(TAG_STR="$TAG_NAME" python3 -c 'import os, re; m = re.search(r"(\d+)\.(\d+)", os.environ.get("TAG_STR", "")); print(f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00")')
 
-          MULTIBOOT_SHA=$(python3 -c '
-import hashlib, pathlib
+          MULTIBOOT_SHA=$(python3 -c 'import hashlib, pathlib; root = pathlib.Path("work/multiboot"); skip_dirs = {".git", "out", "build"}; skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}; files = [p for p in sorted(root.rglob("*")) if p.is_file() and not any(part in skip_dirs for part in p.parts) and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024 and (p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")))]; files = files or [p for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2 * 1024 * 1024]; h = hashlib.sha256(); [h.update(p.relative_to(root).as_posix().encode("utf-8") + b"\0" + p.read_bytes()) for p in files]; print(h.hexdigest())')
 
-root = pathlib.Path("work/multiboot")
-skip_dirs = {".git", "out", "build"}
-skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}
-files = []
-for p in sorted(root.rglob("*")):
-    if p.is_file() and not any(part in skip_dirs for part in p.parts):
-        if p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-            if p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")):
-                files.append(p)
-if not files:
-    files = [p for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2 * 1024 * 1024]
-
-h = hashlib.sha256()
-for p in files:
-    h.update(p.relative_to(root).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
-print(h.hexdigest())
-')
-
-          ANDROIDTV_SHA=$(python3 -c '
-import hashlib, pathlib
-
-rel_root = pathlib.Path("work/androidtv/releases/release-1.0")
-skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}
-files = []
-if rel_root.exists():
-    for p in sorted(rel_root.rglob("*")):
-        if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-            files.append(p)
-
-h = hashlib.sha256()
-for p in files:
-    h.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
-print(h.hexdigest())
-')
+          ANDROIDTV_SHA=$(python3 -c 'import hashlib, pathlib; rel_root = pathlib.Path("work/androidtv/releases/release-1.0"); skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}; files = [p for p in sorted(rel_root.rglob("*")) if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024] if rel_root.exists() else []; h = hashlib.sha256(); [h.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes()) for p in files]; print(h.hexdigest())')
 
           if [ -f "repo/icon0.png" ]; then
             ICON_HASH=$(sha256sum "repo/icon0.png" | awk '{print $1}')
@@ -206,4 +153,4 @@ print(h.hexdigest())
           sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils
 
       - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
+        uses
