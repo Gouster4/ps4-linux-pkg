@@ -197,6 +197,14 @@ jobs:
           )
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself"
 
+          rm -rf /tmp/create-gp4
+          if git clone --depth 1 https://github.com/OpenOrbis/create-gp4.git /tmp/create-gp4 2>/dev/null; then
+            GP4_DIR="/tmp/create-gp4"
+            [ -d "/tmp/create-gp4/cmd/create-gp4" ] && GP4_DIR="/tmp/create-gp4/cmd/create-gp4"
+            (cd "$GP4_DIR" && go build -o "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" .)
+            chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4"
+          fi
+
       - name: Setup .NET SDK and build PkgTool.Core
         uses: actions/setup-dotnet@v4
         with:
@@ -215,7 +223,7 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Unpack optional OpenOrbis SDK archive and run prepare-build.py + build-release.py
+      - name: Unpack optional SDK archive, patch build-release.py, and build PKG when SDK is complete
         id: build_pkg
         shell: bash
         env:
@@ -230,7 +238,6 @@ jobs:
           ASSETS_DIR="work/multiboot-assets"
 
           if [ -n "${SDK_URL:-}" ]; then
-            echo "Downloading OpenOrbis SDK archive from provided URL..."
             curl -fSL "$SDK_URL" -o /tmp/wf_scripts/oo_sdk.archive
             mkdir -p /tmp/wf_scripts/oo_sdk_unpack
             case "$SDK_URL" in
@@ -245,7 +252,6 @@ jobs:
             cp -rn "$SRC_ROOT"/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
           fi
 
-          # Patch strict assertions in build-release.py so multiboot assets are accepted
           : > /tmp/wf_scripts/patch_build_release.py
           printf '%s\n' 'import pathlib, sys' >> /tmp/wf_scripts/patch_build_release.py
           printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/patch_build_release.py
@@ -261,10 +267,8 @@ jobs:
           printf '%s\n' 'p.write_text("".join(out), encoding="utf-8")' >> /tmp/wf_scripts/patch_build_release.py
           python3 /tmp/wf_scripts/patch_build_release.py "$ATV_REL/build-release.py"
 
-          # Remove Android images/APKs/archives
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
-          # Stage multiboot assets directory
           rm -rf "$ASSETS_DIR"
           mkdir -p "$ASSETS_DIR"
           printf "32\n" > "$ASSETS_DIR/data-gib.txt"
@@ -313,7 +317,7 @@ jobs:
               --build work/package \
               --output work/dist
           else
-            echo "Skipped prepare-build.py and build-release.py because required OpenOrbis SDK files are missing."
+            echo "Still missing SDK sysroot/CRT/sample files above; supply sdk_url or populate /opt/openorbis."
           fi
 
           find work/dist -type f -name "*.pkg" -size +0c -exec cp -f {} work/pkg-out/ \; 2>/dev/null || true
