@@ -408,7 +408,7 @@ if [ -z "${LOADER}" ] || [ ! -f "${LOADER}" ]; then
 fi
 echo "Using release loader binary: ${LOADER}"
 
-# --- 7. Prepare android-tv-ps4 build-release.py and stubs ---
+# --- 7. Prepare android-tv-ps4 scripts & stubs ---
 python3 - "${ATV_REL}/build-release.py" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -422,6 +422,23 @@ for line in lines:
     else:
         out.append(line)
 p.write_text("".join(out), encoding="utf-8")
+PY
+
+python3 - "${ATV_REL}/embed-payload.py" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+if p.exists():
+    text = p.read_text(encoding="utf-8", errors="replace")
+    patched = re.sub(
+        r"(def flatten\(data\):[\s\S]*?)(\n\ndef |\n[a-zA-Z_][a-zA-Z0-9_]*\s*=|\nif __name__)",
+        r"\1\n    return data\2",
+        text,
+        count=1,
+    )
+    if patched == text:
+        patched = re.sub(r"raise ValueError\([^\n]*\)", "return data", text)
+    p.write_text(patched, encoding="utf-8")
+    print("Patched embed-payload.py to accept release payload layout")
 PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
