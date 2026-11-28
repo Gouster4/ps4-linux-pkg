@@ -75,7 +75,7 @@ git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a2
 if command -v apt-get >/dev/null 2>&1 && ! command -v clang-18 >/dev/null 2>&1; then
   sudo apt-get update
   sudo apt-get install -y \
-    git curl unzip xz-utils libc6-dev python3 python3-pil \
+    git curl unzip xz-utils cpio libc6-dev python3 python3-pil \
     make gcc g++ clang-18 lld-18 binutils golang-go
 fi
 
@@ -258,7 +258,7 @@ flatten_sdk_wrappers
 unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
 flatten_sdk_wrappers
 
-# --- 4b. Download multiboot release artifacts (loaders, kernel, initramfs, bootargs) ---
+# --- 4b. Download release artifacts from blue0x1/ps4-multiboot ---
 AUTH_HDR=()
 [ -n "${GH_TOKEN}" ] && AUTH_HDR=(-H "Authorization: Bearer ${GH_TOKEN}")
 curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
@@ -319,58 +319,55 @@ download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
 [ -z "${LOADER}" ] && [ -n "${MB_LDR_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_LDR_NAME}" ] && LOADER="${MB_DL_DIR}/${MB_LDR_NAME}"
 [ -z "${LOADER_1402}" ] && [ -n "${MB_1402_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_1402_NAME}" ] && LOADER_1402="${MB_DL_DIR}/${MB_1402_NAME}"
 
-# --- 5. Apply user tweaks & rewrite multiboot paths (preserving /user/home distro paths) ---
-for sub in initramfs overlay payload config scripts src assets tools; do
-  if [ -d "${REPO_DIR}/${sub}" ]; then
-    merge_tree "${REPO_DIR}/${sub}" "${MB_DIR}/${sub}"
-  fi
-done
-
-python3 - "${MB_DIR}" "${MB_DL_DIR}" "${PKG_INSTALL_DIR}" "${VRAM}" <<'PY'
+# --- 5. Patch downloaded bootargs.txt and initramfs.cpio.gz (leaving /user/home untouched) ---
+if [ -f "${MB_DL_DIR}/bootargs.txt" ]; then
+  python3 - "${MB_DL_DIR}/bootargs.txt" "${PKG_INSTALL_DIR}" "${VRAM}" <<'PY'
 import pathlib, re, sys
-
-mb_dir = pathlib.Path(sys.argv[1])
-dl_dir = pathlib.Path(sys.argv[2])
-pkg_dir = sys.argv[3].encode("utf-8")
-vram = sys.argv[4]
-exts = {".c", ".h", ".sh", "", ".py", ".txt", ".mk"}
-
-# Replace /data/linux and /data/payloads for multiboot files while keeping /user/home untouched.
-def rewrite_multiboot_bytes(raw: bytes, is_bootargs: bool = False) -> bytes:
-    updated = raw.replace(b"/data/linux", pkg_dir).replace(b"/data/payloads", pkg_dir)
-    if is_bootargs:
-        text = updated.decode("utf-8", errors="replace")
-        text = re.sub(r"\bvram=\d+", f"vram={vram}", text)
-        updated = text.encode("utf-8")
-    return updated
-
-for base in (mb_dir, dl_dir):
-    if not base.exists():
-        continue
-    for p in base.rglob("*"):
-        if p.is_file() and ".git" not in p.parts and (p.suffix in exts or p.name in {"Makefile", "init", "bootargs.txt"}):
-            try:
-                raw = p.read_bytes()
-                updated = rewrite_multiboot_bytes(raw, is_bootargs=(p.name == "bootargs.txt"))
-                if updated != raw:
-                    p.write_bytes(updated)
-                    print("Updated multiboot path/vram:", p)
-            except Exception:
-                pass
+p = pathlib.Path(sys.argv[1])
+pkg_dir = sys.argv[2]
+vram = sys.argv[3]
+text = p.read_text(encoding="utf-8", errors="replace")
+text = text.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
+text = re.sub(r"\bvram=\d+", f"vram={vram}", text)
+p.write_text(text, encoding="utf-8")
+print("Patched bootargs.txt ->", pkg_dir, "vram=" + vram)
 PY
+fi
 
-# --- 6. Build ONLY the loader wrapper (make payload) ---
+if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
+  INI_UNPACK="${TMP_SCRIPTS}/initramfs_unpacked"
+  rm -rf "${INI_UNPACK}"
+  mkdir -p "${INI_UNPACK}"
+  (
+    cd "${INI_UNPACK}"
+    gzip -dc "${MB_DL_DIR}/${MB_INI_NAME}" | cpio -idmv --no-absolute-filenames 2>/dev/null
+  )
+  python3 - "${INI_UNPACK}" "${PKG_INSTALL_DIR}" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+pkg_dir = sys.argv[2].encode("utf-8")
+for p in root.rglob("*"):
+    if p.is_file() and not p.is_symlink():
+        try:
+            raw = p.read_bytes()
+            if b"/data/linux" in raw or b"/data/payloads" in raw:
+                p.write_bytes(raw.replace(b"/data/linux", pkg_dir).replace(b"/data/payloads", pkg_dir))
+                print("Patched inside initramfs:", p)
+        except Exception:
+            pass
+PY
+  (
+    cd "${INI_UNPACK}"
+    find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "${MB_DL_DIR}/${MB_INI_NAME}"
+  )
+fi
+
+# --- 6. Validate release loader binary ---
 if [ -z "${LOADER}" ] || [ ! -f "${LOADER}" ]; then
-  echo "Error: Could not resolve base LOADER .bin from releases or environment."
+  echo "Error: Could not resolve release LOADER .bin."
   exit 1
 fi
-
-MAKE_ARGS=("LOADER=${LOADER}" "PS4SDK=${WORK_DIR}/ps4-payload-sdk")
-if [ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ]; then
-  MAKE_ARGS+=("LOADER_1402=${LOADER_1402}")
-fi
-
-make -C "${MB_DIR}" payload "${MAKE_ARGS[@]}" -j"$(nproc)"
+echo "Using release loader binary: ${LOADER}"
 
 # --- 7. Prepare android-tv-ps4 build-release.py and stubs ---
 python3 - "${ATV_REL}/build-release.py" <<'PY'
@@ -397,7 +394,7 @@ find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 8. Stage multiboot release files + built loader wrapper into assets ---
+# --- 8. Stage patched release files into assets ---
 rm -rf "${ASSETS_DIR}"
 mkdir -p "${ASSETS_DIR}"
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
@@ -405,34 +402,16 @@ printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
 
 if [ -f "${MB_DL_DIR}/bootargs.txt" ]; then
   cp -f "${MB_DL_DIR}/bootargs.txt" "${ASSETS_DIR}/bootargs.txt"
-elif [ -f "${MB_DIR}/config/bootargs.txt" ]; then
-  cp -f "${MB_DIR}/config/bootargs.txt" "${ASSETS_DIR}/bootargs.txt"
 else
   printf "console=tty0 vram=%s\n" "${VRAM}" > "${ASSETS_DIR}/bootargs.txt"
 fi
 
-# Copy downloaded kernel & initramfs from multiboot releases (or repo fallback) without rebuilding them
-for f in \
-  "${MB_DL_DIR}/${MB_KRN_NAME:-}" \
-  "${MB_DL_DIR}/${MB_INI_NAME:-}" \
-  "${REPO_DIR}/bzImage" \
-  "${REPO_DIR}/initramfs.cpio.gz"
-do
-  [ -n "$f" ] && [ -f "$f" ] && cp -f "$f" "${ASSETS_DIR}/"
-done
+[ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ] && cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/"
+[ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ] && cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
+[ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
 
-find "${MB_DIR}" -type f \( -name "initramfs*.cpio*" -o -name "initramfs.img" -o -name "bzImage*" -o -name "vmlinuz*" -o -name "*.dtb" \) \
-  -not -path '*/.git/*' -exec cp -f {} "${ASSETS_DIR}/" \;
-merge_tree "${MB_DIR}/config" "${ASSETS_DIR}/config"
-
-BUILT_LOADER=$(find "${MB_DIR}/out" -maxdepth 1 -type f -name "linux-*.bin" | head -n 1 || true)
-if [ -z "${BUILT_LOADER}" ]; then
-  echo "Error: make payload did not produce ${MB_DIR}/out/linux-*.bin"
-  exit 1
-fi
-echo "Staged built loader wrapper: ${BUILT_LOADER}"
-cp -f "${BUILT_LOADER}" "${ASSETS_DIR}/"
-cp -f "${BUILT_LOADER}" "${ASSETS_DIR}/linux.elf"
+cp -f "${LOADER}" "${ASSETS_DIR}/"
+cp -f "${LOADER}" "${ASSETS_DIR}/linux.elf"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
