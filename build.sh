@@ -580,26 +580,50 @@ PY
 
 bypass_build_checks
 
-python3 - "${WORK_DIR}/android-tv-ps4" "${PKG_INSTALL_DIR}" "${APP_ID}" "${APP_NAME}" <<'PY'
+apply_id_and_path_patches() {
+  python3 - "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${PKG_INSTALL_DIR}" <<'PY'
 import pathlib, re, sys
-root = pathlib.Path(sys.argv[1])
-pkg_dir = sys.argv[2]
-app_id = sys.argv[3]
-app_name = sys.argv[4]
-exts = {".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".s", ".S", ".json", ".txt", ".xml", ".gp4", ".mk"}
-for f in root.rglob("*"):
-    if f.is_file() and (f.suffix in exts or f.name in {"Makefile", "makefile"}):
+
+work_dir = pathlib.Path(sys.argv[1])
+app_id = sys.argv[2]
+app_name = sys.argv[3]
+pkg_dir = sys.argv[4]
+
+targets = [
+    work_dir / "prepared",
+    work_dir / "android-tv-ps4",
+    work_dir / "package",
+]
+exts = {".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".s", ".S", ".json", ".txt", ".xml", ".gp4", ".mk", ".sfo"}
+
+for base in targets:
+    if not base.exists():
+        continue
+    for f in base.rglob("*"):
+        if not f.is_file() or f.suffix not in exts:
+            continue
         try:
-            text = f.read_text(encoding="utf-8")
+            raw = f.read_bytes()
         except Exception:
             continue
-        new_text = text.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
-        new_text = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, new_text)
-        new_text = new_text.replace("Android TV", app_name).replace("android-tv", app_id.lower())
-        if new_text != text:
-            f.write_text(new_text, encoding="utf-8")
-            print("Updated path/ID in android-tv-ps4:", f)
+        if b"ATVX13001" in raw:
+            f.write_bytes(raw.replace(b"ATVX13001", app_id.encode("ascii")))
+            print("Replaced ATVX13001 bytes in:", f)
+        try:
+            txt = f.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        new_txt = txt.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
+        new_txt = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, new_txt)
+        new_txt = re.sub(r"\bATVX13001\b", app_id, new_txt)
+        new_txt = new_txt.replace("Android TV", app_name).replace("android-tv", app_id.lower())
+        if new_txt != txt:
+            f.write_text(new_txt, encoding="utf-8")
+            print("Updated path/ID in:", f)
 PY
+}
+
+apply_id_and_path_patches
 
 python3 - "${ATV_REL}/source/install-prebuilt.c" <<'PY'
 import pathlib, re, sys
@@ -628,6 +652,24 @@ src = src.replace("if(!boot_requested)sceKernelUsleep(10000000);", "if(!boot_req
 
 p.write_text(src, encoding="utf-8")
 print("Patched install-prebuilt.c to bypass 'Package content missing' and enter boot_requested=1")
+PY
+
+python3 - "${ATV_REL}/source/boot-stage.c" <<'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+
+old_open = """ (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
+
+new_open = """ (void)mkdir(ROOT,0755);
+ (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
+
+assert old_open in src, "Expected mkdir block not found in boot-stage.c"
+src = src.replace(old_open, new_open, 1)
+
+p.write_text(src, encoding="utf-8")
+print("Patched boot-stage.c to ensure ROOT directory exists before opening logs/controls")
 PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
@@ -897,6 +939,8 @@ python3 "${ATV_REL}/prepare-build.py" \
   --libjbc "${WORK_DIR}/libjbc" \
   --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
   --output "${WORK_DIR}/prepared"
+
+apply_id_and_path_patches
 
 mkdir -p "${WORK_DIR}/package/kexec"
 cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
