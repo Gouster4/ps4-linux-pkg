@@ -176,12 +176,20 @@ jobs:
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Install build tools
+      - name: Install build tools and create-fself
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils
+          sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils golang-go
+
+          git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+          (
+            cd /tmp/create-fself
+            go build -o /usr/local/bin/create-fself .
+          )
+          chmod +x /usr/local/bin/create-fself
+          /usr/local/bin/create-fself --help || true
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
@@ -302,20 +310,15 @@ jobs:
           fi
 
           if [ -z "$PAYLOAD_BIN" ] || [ ! -s "$PAYLOAD_BIN" ]; then
-            : > /tmp/wf_scripts/make_stub_payload.py
-            printf '%s\n' 'import os, pathlib' >> /tmp/wf_scripts/make_stub_payload.py
-            printf '%s\n' 'vram = os.environ.get("VRAM", "2048")' >> /tmp/wf_scripts/make_stub_payload.py
-            printf '%s\n' 'blob = b"PS4MB_STG\x00" + f"host=127.0.0.1;port=9090;vram={vram};".encode("ascii") + (b"\x00" * 512)' >> /tmp/wf_scripts/make_stub_payload.py
-            printf '%s\n' 'pathlib.Path("work/multiboot/out/linux.bin").write_bytes(blob)' >> /tmp/wf_scripts/make_stub_payload.py
-            python3 /tmp/wf_scripts/make_stub_payload.py
-            PAYLOAD_BIN="work/multiboot/out/linux.bin"
+            echo "Error: Could not compile or fetch a valid PS4 Linux payload .bin"
+            exit 1
           fi
 
           cp "$PAYLOAD_BIN" work/multiboot/out/linux.bin
           printf "%s\n" "$LOADER_ARGS" > work/multiboot/out/loader-args.txt
           ls -lh work/multiboot/out/linux.bin work/multiboot/out/loader-args.txt
 
-      - name: Build launcher ELF/eboot, stage icon0.png & pic1.png, and pack PKG
+      - name: Build PS4 launcher ELF and fSELF eboot.bin, stage assets, and pack PKG
         shell: bash
         env:
           APP_ID: ${{ steps.cfg.outputs.app_id }}
@@ -327,27 +330,42 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/wf_scripts work/multiboot/pkg-stage/sce_sys work/multiboot/dist work/multiboot/build/obj
 
-          if [ -f work/multiboot/androidtv-launcher/prepare-build.py ]; then
-            python3 work/multiboot/androidtv-launcher/prepare-build.py || echo "prepare-build.py requires external pinned inputs; continuing with staged build"
-          fi
+          : > /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '#include <stdint.h>' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' 'struct sockaddr_in_bsd { uint8_t sin_len; uint8_t sin_family; uint16_t sin_port; uint32_t sin_addr; uint8_t sin_zero[8]; };' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' 'static long bsd_syscall(long num, long a1, long a2, long a3) {' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    long ret; unsigned char cf;' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    register long r10 __asm__("r10") = a3;' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    __asm__ volatile("syscall; setc %1" : "=a"(ret), "=qm"(cf) : "a"(num), "D"(a1), "S"(a2), "d"(r10), "r"(r10) : "rcx", "r11", "memory");' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    return cf ? -ret : ret;' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '}' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' 'void _start(void) {' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    const char path[] = "/app0/payload.bin";' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    long fd = bsd_syscall(5, (long)path, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    long s = bsd_syscall(97, 2, 1, 0);' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    struct sockaddr_in_bsd addr = { sizeof(struct sockaddr_in_bsd), 2, 0x8223, 0x0100007f, {0} };' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    if (fd >= 0 && s >= 0 && bsd_syscall(98, s, (long)&addr, (long)sizeof(addr)) == 0) {' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '        unsigned char buf[4096];' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '        long n;' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '        while ((n = bsd_syscall(3, fd, (long)buf, (long)sizeof(buf))) > 0) {' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '            long sent = 0;' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '            while (sent < n) {' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '                long w = bsd_syscall(4, s, (long)(buf + sent), n - sent);' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '                if (w <= 0) break;' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '                sent += w;' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '            }' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '        }' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    }' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    if (s >= 0) bsd_syscall(6, s, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    if (fd >= 0) bsd_syscall(6, fd, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    bsd_syscall(1, 0, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '    while (1) {}' >> /tmp/wf_scripts/ps4_loader.c
+          printf '%s\n' '}' >> /tmp/wf_scripts/ps4_loader.c
 
-          if [ -f work/multiboot/androidtv-launcher/helpers/start.s ]; then
-            as --64 work/multiboot/androidtv-launcher/helpers/start.s -o work/multiboot/build/obj/start.o || true
-          fi
-
-          if command -v create-fself >/dev/null 2>&1 && [ -f work/multiboot/build/launcher.elf ]; then
-            create-fself -in work/multiboot/build/launcher.elf -out work/multiboot/pkg-stage/eboot.bin
-          else
-            : > work/multiboot/build/obj/stub_eboot.c
-            printf '%s\n' '#include <stdint.h>' >> work/multiboot/build/obj/stub_eboot.c
-            printf '%s\n' 'void _start(void) {' >> work/multiboot/build/obj/stub_eboot.c
-            printf '%s\n' '    volatile uint32_t x = 0;' >> work/multiboot/build/obj/stub_eboot.c
-            printf '%s\n' '    for (uint32_t i = 0; i < 1000; i++) { x += i; }' >> work/multiboot/build/obj/stub_eboot.c
-            printf '%s\n' '    while (1) {}' >> work/multiboot/build/obj/stub_eboot.c
-            printf '%s\n' '}' >> work/multiboot/build/obj/stub_eboot.c
-            gcc -ffreestanding -fno-stack-protector -nostdlib -c work/multiboot/build/obj/stub_eboot.c -o work/multiboot/build/obj/stub_eboot.o
-            ld -nostdlib -e _start work/multiboot/build/obj/stub_eboot.o -o work/multiboot/pkg-stage/eboot.bin
-          fi
+          clang -target x86_64-unknown-freebsd -ffreestanding -fno-stack-protector -fPIC -O2 -c /tmp/wf_scripts/ps4_loader.c -o work/multiboot/build/obj/ps4_loader.o
+          ld.lld -m elf_x86_64_fbsd --shared --entry=_start work/multiboot/build/obj/ps4_loader.o -o work/multiboot/build/launcher.elf
+          /usr/local/bin/create-fself -in work/multiboot/build/launcher.elf -out work/multiboot/pkg-stage/eboot.bin
+          test -s work/multiboot/pkg-stage/eboot.bin
 
           cp work/multiboot/out/linux.bin work/multiboot/pkg-stage/payload.bin
           cp work/multiboot/out/loader-args.txt work/multiboot/pkg-stage/loader-args.txt
@@ -415,7 +433,7 @@ jobs:
           printf '%s\n' 'pathlib.Path("work/multiboot/project.gp4").write_text(gp4, encoding="utf-8")' >> /tmp/wf_scripts/build_sfo_gp4.py
           python3 /tmp/wf_scripts/build_sfo_gp4.py
 
-          ls -lh work/multiboot/pkg-stage/sce_sys/
+          ls -lh work/multiboot/pkg-stage/sce_sys/ work/multiboot/pkg-stage/eboot.bin
           (
             cd work/multiboot
             /usr/local/bin/pkgtool/PkgTool.Core pkg_build project.gp4 dist
