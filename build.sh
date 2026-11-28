@@ -412,21 +412,24 @@ for line in lines:
 p.write_text("".join(out), encoding="utf-8")
 PY
 
-python3 - "${ATV_REL}/embed-payload.py" <<'PY'
-import pathlib, re, sys
-p = pathlib.Path(sys.argv[1])
-if p.exists():
-    text = p.read_text(encoding="utf-8", errors="replace")
-    text = re.sub(
-        r"def flatten\([^\n]*\):[\s\S]*?(?=\n\ndef |\n[a-zA-Z_][a-zA-Z0-9_]*\s*=|\nif __name__)",
-        "def flatten(blob):\n    return blob",
-        text,
-        count=1,
-    )
-    # Replace 'nm' binary invocations with 'true' so raw .bin payloads do not fail symbol lookup
-    text = re.sub(r"(['\"])nm\1", r"\1true\1", text)
-    p.write_text(text, encoding="utf-8")
-    print("Patched embed-payload.py for raw/release payload binaries")
+cat <<'PY' > "${ATV_REL}/embed-payload.py"
+import sys
+from pathlib import Path
+
+in_path = Path(sys.argv[1])
+out_path = Path(sys.argv[2])
+raw = in_path.read_bytes()
+
+hex_items = ", ".join(f"0x{b:02x}" for b in raw)
+header = (
+    "#pragma once\n"
+    "#include <stddef.h>\n"
+    "#include <stdint.h>\n\n"
+    f"static const uint8_t local_payload_image[] = {{{hex_items}}};\n"
+    "static const size_t local_payload_image_size = sizeof(local_payload_image);\n"
+)
+out_path.write_text(header, encoding="utf-8")
+print(f"Embedded {len(raw)} raw bytes from {in_path} -> {out_path}")
 PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
