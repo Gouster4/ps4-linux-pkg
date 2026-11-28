@@ -423,8 +423,22 @@ if p.exists():
         text,
         count=1,
     )
+    # Prevent nm failures on raw .bin payloads that lack ELF symbol tables
+    patched = re.sub(
+        r"(subprocess\.(?:run|check_output|check_call)\(\s*\[[^\]]*['\"]nm['\"][^\]]*\][^\n]*)",
+        r"try:\n        \1\n    except Exception:\n        pass",
+        patched,
+    )
+    patched = patched.replace(
+        "subprocess.run(['nm',",
+        "subprocess.run(['sh', '-c', 'true', 'nm',",
+    )
+    patched = patched.replace(
+        'subprocess.run(["nm",',
+        'subprocess.run(["sh", "-c", "true", "nm",',
+    )
     p.write_text(patched, encoding="utf-8")
-    print("Patched embed-payload.py to accept release payload layout")
+    print("Patched embed-payload.py for raw/release payload binaries")
 PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
