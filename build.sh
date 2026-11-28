@@ -11,6 +11,7 @@ LOADER_1402="${LOADER_1402:-}"
 MB_DIR="${WORK_DIR}/ps4-multiboot"
 MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
 ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
+LOADER_SRC_DIR="${ATV_REL}/loader-source/linux"
 ASSETS_DIR="${WORK_DIR}/multiboot-assets"
 PKG_OUT_DIR="${WORK_DIR}/pkg-out"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
@@ -426,9 +427,9 @@ root = pathlib.Path(sys.argv[1])
 pkg_dir = sys.argv[2]
 app_id = sys.argv[3]
 app_name = sys.argv[4]
-exts = {".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".s", ".S", ".json", ".txt", ".xml", ".gp4"}
+exts = {".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".s", ".S", ".json", ".txt", ".xml", ".gp4", ".mk"}
 for f in root.rglob("*"):
-    if f.is_file() and f.suffix in exts:
+    if f.is_file() and (f.suffix in exts or f.name in {"Makefile", "makefile"}):
         try:
             text = f.read_text(encoding="utf-8")
         except Exception:
@@ -450,7 +451,7 @@ find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 8. Stage patched release files into assets (let repo build its own ELF) ---
+# --- 8. Stage patched release files into assets & build linux.elf from loader-source/linux ---
 rm -rf "${ASSETS_DIR}"
 mkdir -p "${ASSETS_DIR}"
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
@@ -482,6 +483,26 @@ python3 "${ATV_REL}/prepare-build.py" \
   --libjbc "${WORK_DIR}/libjbc" \
   --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
   --output "${WORK_DIR}/prepared"
+
+if [ -d "${LOADER_SRC_DIR}" ]; then
+  echo "Building loader from ${LOADER_SRC_DIR}..."
+  if [ -f "${LOADER_SRC_DIR}/Makefile" ]; then
+    make -C "${LOADER_SRC_DIR}" \
+      OO_PS4_TOOLCHAIN="${OO_PS4_TOOLCHAIN}" \
+      PS4SDK="${WORK_DIR}/ps4-payload-sdk" \
+      LIBJBC="${WORK_DIR}/libjbc" || true
+  fi
+fi
+
+BUILT_ELF=$(find "${LOADER_SRC_DIR}" "${WORK_DIR}/prepared" -maxdepth 3 -name "*.elf" -type f 2>/dev/null | head -n 1 || true)
+if [ -z "${BUILT_ELF}" ] || [ ! -f "${BUILT_ELF}" ]; then
+  echo "Error: Could not find or build an ELF in ${LOADER_SRC_DIR}."
+  ls -la "${LOADER_SRC_DIR}" 2>/dev/null || true
+  exit 1
+fi
+
+cp -f "${BUILT_ELF}" "${ASSETS_DIR}/linux.elf"
+echo "Staged linux.elf from: ${BUILT_ELF}"
 
 # --- 9. Build final PS4 PKG ---
 python3 "${ATV_REL}/build-release.py" \
