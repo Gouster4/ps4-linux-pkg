@@ -172,13 +172,15 @@ jobs:
           sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
           sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
 
-          : > /tmp/wf_scripts/clean_mod.py
-          printf '%s\n' 'import pathlib, re, sys' >> /tmp/wf_scripts/clean_mod.py
-          printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/clean_mod.py
-          printf '%s\n' 'txt = p.read_text(encoding="utf-8", errors="replace")' >> /tmp/wf_scripts/clean_mod.py
-          printf '%s\n' 'txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt)' >> /tmp/wf_scripts/clean_mod.py
-          printf '%s\n' 'txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M)' >> /tmp/wf_scripts/clean_mod.py
-          printf '%s\n' 'p.write_text(txt, encoding="utf-8")' >> /tmp/wf_scripts/clean_mod.py
+          cat <<'EOF' > /tmp/wf_scripts/clean_mod.py
+import pathlib, re, sys
+
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8", errors="replace")
+txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt)
+txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M)
+p.write_text(txt, encoding="utf-8")
+EOF
 
           rm -rf /tmp/create-fself
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
@@ -264,40 +266,62 @@ jobs:
             done
           }
 
-          : > /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'import json, pathlib, re, sys' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'releases = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'if not isinstance(releases, list): releases = []' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'tc_url = ""; tc_tag = ""; tc_name = ""' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'for r in releases:' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    assets = r.get("assets") or []' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    tc = [a for a in assets if re.match(r"^toolchain-llvm-18(\..*)?\.zip$", a.get("name", ""))]' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    if not tc:' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        tc = [a for a in assets if a.get("name", "").startswith("toolchain-") and a.get("name", "").endswith(".zip")]' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    if tc:' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        tc_url = tc[0].get("browser_download_url", "")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        tc_tag = r.get("tag_name", "")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        tc_name = tc[0].get("name", "")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        break' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'smp_url = ""; smp_tag = ""; smp_name = ""' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'for r in releases:' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    assets = r.get("assets") or []' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    smp = [a for a in assets if re.match(r"^samples-pkg-llvm-18(\..*)?\.zip$", a.get("name", ""))]' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    if not smp:' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        smp = [a for a in assets if re.match(r"^samples-elf-llvm-18(\..*)?\.zip$", a.get("name", ""))]' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    if not smp:' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        smp = [a for a in assets if a.get("name", "").startswith("samples-") and a.get("name", "").endswith(".zip")]' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '    if smp:' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        smp_url = smp[0].get("browser_download_url", "")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        smp_tag = r.get("tag_name", "")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        smp_name = smp[0].get("name", "")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' '        break' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'print(f"TC_TAG={tc_tag}")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'print(f"TC_NAME={tc_name}")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'print(f"TC_URL={tc_url}")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'print(f"SMP_TAG={smp_tag}")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'print(f"SMP_NAME={smp_name}")' >> /tmp/wf_scripts/select_oo_assets.py
-          printf '%s\n' 'print(f"SMP_URL={smp_url}")' >> /tmp/wf_scripts/select_oo_assets.py
+          cat <<'EOF' > /tmp/wf_scripts/merge_releases.py
+import json, pathlib, sys
+
+all_path = pathlib.Path(sys.argv[1])
+page_path = pathlib.Path(sys.argv[2])
+cur = json.loads(all_path.read_text(encoding="utf-8"))
+nxt = json.loads(page_path.read_text(encoding="utf-8"))
+if isinstance(nxt, list) and nxt:
+    cur.extend(nxt)
+    all_path.write_text(json.dumps(cur), encoding="utf-8")
+EOF
+
+          cat <<'EOF' > /tmp/wf_scripts/select_oo_assets.py
+import json, pathlib, re, sys
+
+releases = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+if not isinstance(releases, list):
+    releases = []
+
+tc_url = ""
+tc_tag = ""
+tc_name = ""
+for r in releases:
+    assets = r.get("assets") or []
+    tc = [a for a in assets if re.match(r"^toolchain-llvm-18(\..*)?\.zip$", a.get("name", ""))]
+    if not tc:
+        tc = [a for a in assets if a.get("name", "").startswith("toolchain-") and a.get("name", "").endswith(".zip")]
+    if tc:
+        tc_url = tc[0].get("browser_download_url", "")
+        tc_tag = r.get("tag_name", "")
+        tc_name = tc[0].get("name", "")
+        break
+
+smp_url = ""
+smp_tag = ""
+smp_name = ""
+for r in releases:
+    assets = r.get("assets") or []
+    smp = [a for a in assets if re.match(r"^samples-pkg-llvm-18(\..*)?\.zip$", a.get("name", ""))]
+    if not smp:
+        smp = [a for a in assets if re.match(r"^samples-elf-llvm-18(\..*)?\.zip$", a.get("name", ""))]
+    if not smp:
+        smp = [a for a in assets if a.get("name", "").startswith("samples-") and a.get("name", "").endswith(".zip")]
+    if smp:
+        smp_url = smp[0].get("browser_download_url", "")
+        smp_tag = r.get("tag_name", "")
+        smp_name = smp[0].get("name", "")
+        break
+
+print(f"TC_TAG={tc_tag}")
+print(f"TC_NAME={tc_name}")
+print(f"TC_URL={tc_url}")
+print(f"SMP_TAG={smp_tag}")
+print(f"SMP_NAME={smp_name}")
+print(f"SMP_URL={smp_url}")
+EOF
 
           if [ -n "${SDK_URL:-}" ]; then
             echo "Downloading override SDK archive from sdk_url..."
@@ -307,21 +331,14 @@ jobs:
           else
             AUTH_HDR=()
             [ -n "${GH_TOKEN:-}" ] && AUTH_HDR=(-H "Authorization: Bearer ${GH_TOKEN}")
-            : > /tmp/wf_scripts/oo_releases_all.json
             printf '[]\n' > /tmp/wf_scripts/oo_releases_all.json
             for page in 1 2 3; do
               curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
                 "https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases?per_page=30&page=${page}" \
                 -o "/tmp/wf_scripts/oo_page_${page}.json"
-              python3 -c '
-import json, pathlib, sys
-all_path, page_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-cur = json.loads(all_path.read_text(encoding="utf-8"))
-nxt = json.loads(page_path.read_text(encoding="utf-8"))
-if isinstance(nxt, list) and nxt:
-    cur.extend(nxt)
-    all_path.write_text(json.dumps(cur), encoding="utf-8")
-' /tmp/wf_scripts/oo_releases_all.json "/tmp/wf_scripts/oo_page_${page}.json"
+              python3 /tmp/wf_scripts/merge_releases.py \
+                /tmp/wf_scripts/oo_releases_all.json \
+                "/tmp/wf_scripts/oo_page_${page}.json"
             done
 
             eval "$(python3 /tmp/wf_scripts/select_oo_assets.py /tmp/wf_scripts/oo_releases_all.json)"
@@ -343,19 +360,21 @@ if isinstance(nxt, list) and nxt:
 
           unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
 
-          : > /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'import pathlib, sys' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'out = []' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'for line in lines:' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '    s = line.lstrip()' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '    if s.startswith("assert "):' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '        indent = line[:len(line) - len(s)]' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '        out.append(indent + "pass  # skipped strict hash/asset check\n")' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '    else:' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '        out.append(line)' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'p.write_text("".join(out), encoding="utf-8")' >> /tmp/wf_scripts/patch_build_release.py
+          cat <<'EOF' > /tmp/wf_scripts/patch_build_release.py
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+out = []
+for line in lines:
+    s = line.lstrip()
+    if s.startswith("assert "):
+        indent = line[:len(line) - len(s)]
+        out.append(indent + "pass  # skipped strict hash/asset check\n")
+    else:
+        out.append(line)
+p.write_text("".join(out), encoding="utf-8")
+EOF
           python3 /tmp/wf_scripts/patch_build_release.py "$ATV_REL/build-release.py"
 
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
