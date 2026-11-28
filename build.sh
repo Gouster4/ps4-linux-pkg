@@ -417,27 +417,25 @@ import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 if p.exists():
     text = p.read_text(encoding="utf-8", errors="replace")
-    patched = re.sub(
+    text = re.sub(
         r"def flatten\([^\n]*\):[\s\S]*?(?=\n\ndef |\n[a-zA-Z_][a-zA-Z0-9_]*\s*=|\nif __name__)",
         "def flatten(blob):\n    return blob",
         text,
         count=1,
     )
-    # Prevent nm failures on raw .bin payloads that lack ELF symbol tables
-    patched = re.sub(
-        r"(subprocess\.(?:run|check_output|check_call)\(\s*\[[^\]]*['\"]nm['\"][^\]]*\][^\n]*)",
-        r"try:\n        \1\n    except Exception:\n        pass",
-        patched,
-    )
-    patched = patched.replace(
-        "subprocess.run(['nm',",
-        "subprocess.run(['sh', '-c', 'true', 'nm',",
-    )
-    patched = patched.replace(
-        'subprocess.run(["nm",',
-        'subprocess.run(["sh", "-c", "true", "nm",',
-    )
-    p.write_text(patched, encoding="utf-8")
+    fixed_lines = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        indent = line[:len(line) - len(stripped)]
+        if "'nm'" in stripped or '"nm"' in stripped:
+            if "=" in stripped and not stripped.startswith(("if ", "for ", "while ", "with ", "def ", "class ")):
+                lhs = stripped.split("=", 1)[0].rstrip()
+                fixed_lines.append(f"{indent}try:\n{indent}    {stripped.rstrip()}\n{indent}except Exception:\n{indent}    {lhs} = b\"\"\n")
+            else:
+                fixed_lines.append(f"{indent}try:\n{indent}    {stripped.rstrip()}\n{indent}except Exception:\n{indent}    pass\n")
+        else:
+            fixed_lines.append(line)
+    p.write_text("".join(fixed_lines), encoding="utf-8")
     print("Patched embed-payload.py for raw/release payload binaries")
 PY
 
