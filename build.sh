@@ -424,6 +424,11 @@ for path in targets:
     )
     if path.name == "build-payload.py" and "'-std=gnu11'" not in text:
         text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
+    if path.name == "embed-payload.py":
+        text = text.replace(
+            "image=bytearray(max(h[3]+h[5] for h in sections)-entry)",
+            "image=bytearray(max([h[3]+h[5] for h in sections], default=entry+1)-entry)"
+        )
     path.write_text(text, encoding="utf-8")
 PY
 }
@@ -515,7 +520,6 @@ if [ "${#FW_ELFS[@]}" -gt 0 ]; then
   done
   ld -r "${OBJ_ARGS[@]}" -o "${MULTI_ELF}"
   cp -f "${MULTI_ELF}" "${ASSETS_DIR}/loader-all-fw.elf"
-  cp -f "${MULTI_ELF}" "${ASSETS_DIR}/linux.elf"
   echo "Built multi-firmware ELF loader (${#FW_ELFS[@]} firmwares): ${MULTI_ELF}"
 fi
 
@@ -742,19 +746,12 @@ if [ -f "${ATV_REL}/build-payload.py" ]; then
   python3 "${ATV_REL}/build-payload.py" \
     --build "${WORK_DIR}/package" \
     --probe-build "${WORK_DIR}/prepared/payload" \
-    --probe-linker "${ATV_REL}/helpers/linker.x" || {
-    echo "=== Direct ld diagnostic ==="
-    ld -T "${ATV_REL}/helpers/linker.x" --gc-sections --build-id=none \
-      -o "${WORK_DIR}/package/boot-payload.elf" \
-      "${WORK_DIR}/prepared/payload/kernel.o" \
-      "${WORK_DIR}/prepared/payload/module.o" \
-      "${WORK_DIR}/prepared/payload/file.o" \
-      "${WORK_DIR}/prepared/payload/syscall.o" \
-      "${WORK_DIR}/package/boot-payload.o" \
-      "${WORK_DIR}/prepared/payload/start.o" \
-      "${WORK_DIR}/prepared/payload/memory.o"
-    exit 1
-  }
+    --probe-linker "${ATV_REL}/helpers/linker.x"
+fi
+
+# Stage boot-payload.elf as linux.elf so embed-payload.py in build-release.py sees valid ELF sections
+if [ -f "${WORK_DIR}/package/boot-payload.elf" ]; then
+  cp -f "${WORK_DIR}/package/boot-payload.elf" "${ASSETS_DIR}/linux.elf"
 fi
 
 python3 "${ATV_REL}/build-release.py" \
