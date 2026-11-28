@@ -57,53 +57,22 @@ jobs:
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Inspect android-tv-ps4 build layout and replace Android files with multiboot files
+      - name: Inspect build scripts in android-tv-ps4 and ps4-multiboot
         shell: bash
-        env:
-          VRAM: ${{ steps.cfg.outputs.vram }}
-          APP_ID: ${{ steps.cfg.outputs.app_id }}
-          APP_NAME: ${{ steps.cfg.outputs.app_name }}
         run: |
           set -euo pipefail
-          find work/android-tv-ps4 -maxdepth 3 -not -path '*/.git/*'
-          find work/ps4-multiboot -maxdepth 3 -not -path '*/.git/*'
-
-          # Remove large Android disk/system/archive files from android-tv-ps4 workspace if present
-          find work/android-tv-ps4 -type f \( -name "*.img" -o -name "*.apk" -o -name "*.7z" -o -name "*.xz" -o -name "*.zst" -o -name "*.tar*" \) -delete
-
-          # Locate payload/data staging directory inside android-tv-ps4 and sync ps4-multiboot boot/payload files
-          STAGE_DIR=$(find work/android-tv-ps4 -maxdepth 3 -type d \( -iname "*payload*" -o -iname "*data*" -o -iname "*pkg*" -o -iname "*stage*" \) | head -n 1 || true)
-          if [ -n "$STAGE_DIR" ]; then
-            find "$STAGE_DIR" -type f -not -name "*.png" -not -name "*.sfo" -not -name "*.gp4" -delete
-            find work/ps4-multiboot -maxdepth 3 -type f \( -name "*.bin" -name "linux*" -o -name "bzImage*" -o -name "initramfs*" -o -name "bootargs*" \) -exec cp -f {} "$STAGE_DIR/" \;
-          fi
-
-          # Override artwork if provided in repo
-          if [ -f "repo/icon0.png" ]; then
-            find work/android-tv-ps4 -name "icon0.png" -exec cp -f repo/icon0.png {} \;
-          fi
-          if [ -f "repo/pic1.png" ]; then
-            find work/android-tv-ps4 -name "pic1.png" -exec cp -f repo/pic1.png {} \;
-          fi
-
-      - name: Run android-tv-ps4 build & PKG generation
-        shell: bash
-        env:
-          VRAM: ${{ steps.cfg.outputs.vram }}
-          APP_ID: ${{ steps.cfg.outputs.app_id }}
-          APP_NAME: ${{ steps.cfg.outputs.app_name }}
-        run: |
-          set -euo pipefail
-          cd work/android-tv-ps4
-          # Follow android-tv-ps4's own Makefile / scripts / GitHub workflows once exact targets are confirmed
-          ls -la
-          if [ -d .github/workflows ]; then
-            cat .github/workflows/*.yml
-          fi
+          echo "=== ps4-multiboot/Makefile ==="
+          cat work/ps4-multiboot/Makefile
+          echo "=== ps4-multiboot/scripts/build-payload.sh ==="
+          cat work/ps4-multiboot/scripts/build-payload.sh
+          echo "=== android-tv-ps4/releases/release-1.0 layout ==="
+          find work/android-tv-ps4/releases/release-1.0 -maxdepth 3 -not -path '*/.*'
+          echo "=== android-tv-ps4/releases/release-1.0/build-release.py ==="
+          sed -n '1,180p' work/android-tv-ps4/releases/release-1.0/build-release.py
 
       - name: Upload built PKG artifact
         uses: actions/upload-artifact@v4
-        if: success()
+        if: always()
         with:
           name: ps4-multiboot-pkg
           path: work/android-tv-ps4/**/*.pkg
