@@ -602,7 +602,7 @@ for f in root.rglob("*"):
 PY
 
 python3 - "${ATV_REL}/source/install-prebuilt.c" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 
 p = pathlib.Path(sys.argv[1])
 src = p.read_text(encoding="utf-8")
@@ -623,6 +623,7 @@ new_loop = """ for(int i=0;i<ASSET_COUNT;i++){
 
 assert old_loop in src, "Expected asset open loop not found in install-prebuilt.c"
 src = src.replace(old_loop, new_loop, 1)
+src = re.sub(r"\nend:\n", "\n", src, count=1)
 src = src.replace("if(!boot_requested)sceKernelUsleep(10000000);", "if(!boot_requested)sceKernelUsleep(100000);", 1)
 
 p.write_text(src, encoding="utf-8")
