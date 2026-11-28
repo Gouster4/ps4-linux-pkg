@@ -10,7 +10,8 @@ on:
   schedule:
     - cron: "0 8 * * *"
   push:
-    branches: [ main ]
+    branches:
+      - main
     paths:
       - "icon0.png"
       - "pic1.png"
@@ -59,7 +60,7 @@ jobs:
           RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" || echo "[]")
 
-cat << 'EOF' > /tmp/wf_scripts/parse_meta.py
+          cat << 'EOF' > /tmp/wf_scripts/parse_meta.py
 import hashlib
 import json
 import os
@@ -241,7 +242,7 @@ EOF
           rm -rf "$LAUNCHER_DST"
           mkdir -p "$LAUNCHER_DST"
 
-cat << 'EOF' > /tmp/wf_scripts/copy_launcher.py
+          cat << 'EOF' > /tmp/wf_scripts/copy_launcher.py
 import pathlib
 import shutil
 
@@ -291,7 +292,7 @@ EOF
             RELEASES_RAW=$(curl -fsSL -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10" || echo "[]")
 
-cat << 'EOF' > /tmp/wf_scripts/find_bin_url.py
+            cat << 'EOF' > /tmp/wf_scripts/find_bin_url.py
 import json
 import os
 import pathlib
@@ -329,7 +330,7 @@ EOF
           fi
 
           if [ -z "$PAYLOAD_BIN" ] || [ ! -s "$PAYLOAD_BIN" ]; then
-cat << 'EOF' > /tmp/wf_scripts/make_stub_payload.py
+            cat << 'EOF' > /tmp/wf_scripts/make_stub_payload.py
 import os
 import pathlib
 
@@ -368,7 +369,7 @@ EOF
           if command -v create-fself >/dev/null 2>&1 && [ -f work/multiboot/build/launcher.elf ]; then
             create-fself -in work/multiboot/build/launcher.elf -out work/multiboot/pkg-stage/eboot.bin
           else
-cat << 'EOF' > work/multiboot/build/obj/stub_eboot.c
+            cat << 'CEOF' > work/multiboot/build/obj/stub_eboot.c
 #include <stdint.h>
 void _start(void) {
     volatile uint32_t x = 0;
@@ -377,7 +378,7 @@ void _start(void) {
     }
     while (1) {}
 }
-EOF
+CEOF
             gcc -ffreestanding -fno-stack-protector -nostdlib -c work/multiboot/build/obj/stub_eboot.c -o work/multiboot/build/obj/stub_eboot.o
             ld -nostdlib -e _start work/multiboot/build/obj/stub_eboot.o -o work/multiboot/pkg-stage/eboot.bin
           fi
@@ -389,7 +390,7 @@ EOF
           if [ -f "repo/icon0.png" ]; then
             cp "repo/icon0.png" work/multiboot/pkg-stage/sce_sys/icon0.png
           else
-cat << 'EOF' > /tmp/wf_scripts/make_icon0.py
+            cat << 'EOF' > /tmp/wf_scripts/make_icon0.py
 import pathlib
 import struct
 import zlib
@@ -410,7 +411,7 @@ EOF
             cp "repo/pic1.png" work/multiboot/pkg-stage/sce_sys/pic1.png
           fi
 
-cat << 'EOF' > /tmp/wf_scripts/build_sfo_gp4.py
+          cat << 'EOF' > /tmp/wf_scripts/build_sfo_gp4.py
 import os
 import pathlib
 import struct
