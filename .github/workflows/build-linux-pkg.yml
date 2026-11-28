@@ -57,14 +57,15 @@ jobs:
           clone_repo "https://github.com/blue0x1/ps4-multiboot.git" "work/multiboot"
           clone_repo "https://github.com/odiecay/android-tv-ps4.git" "work/androidtv"
 
-          RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" || echo "[]")
+          curl -fsSL -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" \
+            -o /tmp/wf_scripts/release.json || printf '[]\n' > /tmp/wf_scripts/release.json
 
           : > /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'import hashlib, json, os, pathlib, re' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'raw = os.environ.get("REL_JSON", "[]")' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'import hashlib, json, pathlib, re' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'rel_path = pathlib.Path("/tmp/wf_scripts/release.json")' >> /tmp/wf_scripts/parse_meta.py
           printf '%s\n' 'try:' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' '    data = json.loads(raw)' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' '    data = json.loads(rel_path.read_text(encoding="utf-8", errors="replace"))' >> /tmp/wf_scripts/parse_meta.py
           printf '%s\n' 'except Exception:' >> /tmp/wf_scripts/parse_meta.py
           printf '%s\n' '    data = []' >> /tmp/wf_scripts/parse_meta.py
           printf '%s\n' 'tag_name = "v1.0.0"' >> /tmp/wf_scripts/parse_meta.py
@@ -91,7 +92,7 @@ jobs:
           printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/mb_sha.txt").write_text(h_mb.hexdigest(), encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
           printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/atv_sha.txt").write_text(h_atv.hexdigest(), encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
 
-          REL_JSON="$RELEASE_JSON" python3 /tmp/wf_scripts/parse_meta.py
+          python3 /tmp/wf_scripts/parse_meta.py
 
           TAG_NAME=$(cat /tmp/wf_scripts/tag_name.txt)
           SFO_VER=$(cat /tmp/wf_scripts/sfo_ver.txt)
@@ -262,14 +263,15 @@ jobs:
 
           PAYLOAD_BIN=$(find work/multiboot/out -maxdepth 2 -type f -name "*.bin" | head -n 1 || true)
           if [ -z "$PAYLOAD_BIN" ]; then
-            RELEASES_RAW=$(curl -fsSL -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10" || echo "[]")
+            curl -fsSL -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10" \
+              -o /tmp/wf_scripts/releases10.json || printf '[]\n' > /tmp/wf_scripts/releases10.json
 
             : > /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'import json, os, pathlib' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'raw = os.environ.get("REL_JSON", "[]")' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'import json, pathlib' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'p = pathlib.Path("/tmp/wf_scripts/releases10.json")' >> /tmp/wf_scripts/find_bin_url.py
             printf '%s\n' 'try:' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '    data = json.loads(raw)' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '    data = json.loads(p.read_text(encoding="utf-8", errors="replace"))' >> /tmp/wf_scripts/find_bin_url.py
             printf '%s\n' 'except Exception:' >> /tmp/wf_scripts/find_bin_url.py
             printf '%s\n' '    data = []' >> /tmp/wf_scripts/find_bin_url.py
             printf '%s\n' 'url = ""' >> /tmp/wf_scripts/find_bin_url.py
@@ -288,7 +290,7 @@ jobs:
             printf '%s\n' '        if url:' >> /tmp/wf_scripts/find_bin_url.py
             printf '%s\n' '            break' >> /tmp/wf_scripts/find_bin_url.py
             printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/bin_url.txt").write_text(url, encoding="utf-8")' >> /tmp/wf_scripts/find_bin_url.py
-            REL_JSON="$RELEASES_RAW" python3 /tmp/wf_scripts/find_bin_url.py
+            python3 /tmp/wf_scripts/find_bin_url.py
             BIN_URL=$(cat /tmp/wf_scripts/bin_url.txt)
             if [ -n "$BIN_URL" ]; then
               curl -fsSL "$BIN_URL" -o work/multiboot/out/linux-2048mb.bin
