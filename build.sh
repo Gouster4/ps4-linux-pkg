@@ -278,6 +278,7 @@ vram = sys.argv[2]
 base_u = base_n = ""
 v1402_u = v1402_n = ""
 krn_u = krn_n = ""
+baikal_u = baikal_n = ""
 ini_u = ini_n = ""
 bargs_u = bargs_n = ""
 for r in rels:
@@ -291,6 +292,8 @@ for r in rels:
                 v1402_u, v1402_n = url, name
             elif (f"-{vram}mb" in name or "2048mb" in name or name.startswith("linux-")) and not base_u:
                 base_u, base_n = url, name
+        elif ("baikal" in name.lower()) and not baikal_u:
+            baikal_u, baikal_n = url, name
         elif ("bzImage" in name or "vmlinuz" in name) and not krn_u:
             krn_u, krn_n = url, name
         elif ("initramfs" in name) and not ini_u:
@@ -301,6 +304,7 @@ for k, v in [
     ("MB_LDR_NAME", base_n), ("MB_LDR_URL", base_u),
     ("MB_1402_NAME", v1402_n), ("MB_1402_URL", v1402_u),
     ("MB_KRN_NAME", krn_n), ("MB_KRN_URL", krn_u),
+    ("MB_BAIKAL_NAME", baikal_n), ("MB_BAIKAL_URL", baikal_u),
     ("MB_INI_NAME", ini_n), ("MB_INI_URL", ini_u),
     ("MB_BARGS_NAME", bargs_n), ("MB_BARGS_URL", bargs_u),
 ]:
@@ -318,6 +322,7 @@ download_mb_asset() {
 download_mb_asset "${MB_LDR_URL:-}" "${MB_LDR_NAME:-}"
 download_mb_asset "${MB_1402_URL:-}" "${MB_1402_NAME:-}"
 download_mb_asset "${MB_KRN_URL:-}" "${MB_KRN_NAME:-}"
+download_mb_asset "${MB_BAIKAL_URL:-}" "${MB_BAIKAL_NAME:-}"
 download_mb_asset "${MB_INI_URL:-}" "${MB_INI_NAME:-}"
 download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
 
@@ -669,6 +674,12 @@ if [ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ]; then
   cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/bzImage"
 fi
 
+if [ -n "${MB_BAIKAL_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_BAIKAL_NAME}" ]; then
+  cp -f "${MB_DL_DIR}/${MB_BAIKAL_NAME}" "${ASSETS_DIR}/bzImage-baikal"
+elif [ -f "${ASSETS_DIR}/bzImage" ]; then
+  cp -f "${ASSETS_DIR}/bzImage" "${ASSETS_DIR}/bzImage-baikal"
+fi
+
 if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
   cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
   cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.gz"
@@ -749,7 +760,6 @@ if [ -f "${ATV_REL}/build-payload.py" ]; then
     --probe-linker "${ATV_REL}/helpers/linker.x"
 fi
 
-# Stage boot-payload.elf as linux.elf so embed-payload.py in build-release.py sees valid ELF sections
 if [ -f "${WORK_DIR}/package/boot-payload.elf" ]; then
   cp -f "${WORK_DIR}/package/boot-payload.elf" "${ASSETS_DIR}/linux.elf"
 fi
