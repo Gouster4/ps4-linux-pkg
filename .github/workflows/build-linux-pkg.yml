@@ -46,17 +46,21 @@ jobs:
 
           RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" || echo "[]")
-          TAG_NAME=$(echo "$RELEASE_JSON" | python3 -c '
-import sys, json
+          TAG_NAME=$(printf '%s' "$RELEASE_JSON" | python3 - << 'EOF'
+import json
+import sys
+
 try:
-    r = json.load(sys.stdin)
+    data = json.load(sys.stdin)
 except Exception:
-    r = []
-if isinstance(r, list) and len(r) > 0 and isinstance(r[0], dict) and r[0].get("tag_name"):
-    print(r[0]["tag_name"])
+    data = []
+
+if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):
+    print(data[0]["tag_name"])
 else:
     print("v1.0.0")
-')
+EOF
+)
 
           SFO_VER=$(python3 -c '
 import re, sys
