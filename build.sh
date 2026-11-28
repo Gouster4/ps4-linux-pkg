@@ -498,7 +498,7 @@ PY
   fi
 fi
 
-# --- 6. Bypass checks & rewrite paths/title ID in android-tv-ps4 ---
+# --- 6. Bypass checks, patch Python 3.10 compat, & rewrite paths/title ID in android-tv-ps4 ---
 bypass_build_checks() {
   python3 - "${ATV_REL}" <<'PY'
 import pathlib, re, sys
@@ -511,6 +511,19 @@ targets = [
     rel / "embed-payload.py",
     rel / "build-release.py",
 ]
+
+file_digest_shim = """import hashlib as _atv_hashlib
+if not hasattr(_atv_hashlib, "file_digest"):
+    def _atv_file_digest(file_obj, digest, _bufsize=65536):
+        h = _atv_hashlib.new(digest)
+        while True:
+            chunk = file_obj.read(_bufsize)
+            if not chunk:
+                break
+            h.update(chunk)
+        return h
+    _atv_hashlib.file_digest = _atv_file_digest
+"""
 
 for path in targets:
     if not path.exists():
@@ -547,6 +560,8 @@ for path in targets:
             "image=bytearray(max(h[3]+h[5] for h in sections)-entry)",
             "image=bytearray(max([h[3]+h[5] for h in sections], default=entry+1)-entry)"
         )
+    if "file_digest" in text and "_atv_file_digest" not in text:
+        text = file_digest_shim + text
     path.write_text(text, encoding="utf-8")
 PY
 }
