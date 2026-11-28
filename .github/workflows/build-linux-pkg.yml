@@ -21,6 +21,9 @@ on:
 permissions:
   contents: write
 
+env:
+  OO_PS4_TOOLCHAIN: /opt/openorbis
+
 jobs:
   check-upstream:
     runs-on: ubuntu-latest
@@ -147,6 +150,8 @@ jobs:
     needs: check-upstream
     if: ${{ needs.check-upstream.outputs.should_run == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      OO_PS4_TOOLCHAIN: /opt/openorbis
 
     steps:
       - name: Checkout user repository
@@ -176,12 +181,15 @@ jobs:
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Install build tools and create-fself
+      - name: Install build tools, OpenOrbis SDK root, and create-fself
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils golang-go
+
+          sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
+          sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
 
           rm -f /usr/local/bin/create-fself
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
@@ -202,7 +210,8 @@ jobs:
             go build -o /usr/local/bin/create-fself ./cmd/create-fself
           )
           chmod +x /usr/local/bin/create-fself
-          file /usr/local/bin/create-fself
+          cp /usr/local/bin/create-fself "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself"
+          export OO_PS4_TOOLCHAIN
           /usr/local/bin/create-fself --help || true
 
       - name: Setup .NET SDK
@@ -340,6 +349,7 @@ jobs:
           APP_VER: ${{ needs.check-upstream.outputs.sfo_ver }}
           VRAM: ${{ steps.cfg.outputs.vram }}
           TAG_NAME: ${{ needs.check-upstream.outputs.tag_name }}
+          OO_PS4_TOOLCHAIN: /opt/openorbis
         run: |
           set -euo pipefail
           mkdir -p /tmp/wf_scripts work/multiboot/pkg-stage/sce_sys work/multiboot/dist work/multiboot/build/obj
