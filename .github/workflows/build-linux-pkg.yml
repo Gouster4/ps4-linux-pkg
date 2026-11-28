@@ -151,7 +151,7 @@ jobs:
           set -euo pipefail
           chmod +x "${REPO_DIR}/build.sh"
           "${REPO_DIR}/build.sh"
-          if compgen -G "${WORK_DIR}/pkg-out/*.pkg" > /dev/null; then
+          if [ -s "${WORK_DIR}/pkg-out/Linux-PS4.pkg" ]; then
             echo "has_pkg=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_pkg=false" >> "$GITHUB_OUTPUT"
@@ -168,12 +168,21 @@ jobs:
           APP_NAME=$(awk -F= '/^[[:space:]]*name[[:space:]]*=/{val=substr($0,index($0,"=")+1); gsub(/^[[:space:]\r\n"'\'']+|[[:space:]\r\n"'\'']+$/,"",val); print val; exit}' "$CFG_FILE")
           echo "app_name=${APP_NAME:-PS4 Multiboot}" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure only Linux-PS4.pkg is staged for release
+        if: success() && steps.build_pkg.outputs.has_pkg == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f work/pkg-out/Android-TV-for-PS4.pkg
+          find work -maxdepth 2 -type f \( -name "data-gib.txt" -o -name "vram.txt" -o -name "bootargs.txt" \) -delete
+          ls -lh work/pkg-out/Linux-PS4.pkg
+
       - name: Upload finished PKG artifact
         uses: actions/upload-artifact@v4
         if: success() && steps.build_pkg.outputs.has_pkg == 'true'
         with:
           name: ps4-multiboot-pkg
-          path: work/pkg-out/*.pkg
+          path: work/pkg-out/Linux-PS4.pkg
 
       - name: Publish GitHub Release with finished PKG only
         uses: softprops/action-gh-release@v3
@@ -184,4 +193,4 @@ jobs:
           body: |
             Automated PS4 Multiboot PKG build.
             pkg-sig:${{ needs.check-changes.outputs.combined_sig }}
-          files: work/pkg-out/*.pkg
+          files: work/pkg-out/Linux-PS4.pkg
