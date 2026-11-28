@@ -77,11 +77,35 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
 # --- 3. Install host tools ---
-if command -v apt-get >/dev/null 2>&1 && ! command -v clang-18 >/dev/null 2>&1; then
-  sudo apt-get update
-  sudo apt-get install -y \
-    git curl unzip xz-utils zstd cpio file libc6-dev libssl3 libssl-dev \
-    python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
+if command -v apt-get >/dev/null 2>&1; then
+  if ! dpkg -s libssl3 >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y libssl3 || true
+  fi
+  if ! command -v clang-18 >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y \
+      git curl unzip xz-utils zstd cpio file libc6-dev \
+      python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
+  fi
+fi
+
+if command -v ldconfig >/dev/null 2>&1; then
+  if ! ldconfig -p 2>/dev/null | grep -q "libssl\.so"; then
+    SSL_REAL=$(find /lib /usr/lib -name "libssl.so*" -type f 2>/dev/null | head -n 1 || true)
+    CRY_REAL=$(find /lib /usr/lib -name "libcrypto.so*" -type f 2>/dev/null | head -n 1 || true)
+    if [ -n "${SSL_REAL}" ]; then
+      SSL_DIR=$(dirname "${SSL_REAL}")
+      [ -e "${SSL_DIR}/libssl.so.3" ] || sudo ln -sf "${SSL_REAL}" "${SSL_DIR}/libssl.so.3"
+      [ -e "${SSL_DIR}/libssl.so.1.1" ] || sudo ln -sf "${SSL_REAL}" "${SSL_DIR}/libssl.so.1.1"
+    fi
+    if [ -n "${CRY_REAL}" ]; then
+      CRY_DIR=$(dirname "${CRY_REAL}")
+      [ -e "${CRY_DIR}/libcrypto.so.3" ] || sudo ln -sf "${CRY_REAL}" "${CRY_DIR}/libcrypto.so.3"
+      [ -e "${CRY_DIR}/libcrypto.so.1.1" ] || sudo ln -sf "${CRY_REAL}" "${CRY_DIR}/libcrypto.so.1.1"
+    fi
+  fi
+  sudo ldconfig 2>/dev/null || true
 fi
 
 command -v clang-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
