@@ -339,8 +339,11 @@ jobs:
 
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
+          [ -f "$ATV_REL/image-metadata.h" ] || : > "$ATV_REL/image-metadata.h"
+          [ -f "$ATV_REL/bundled-apps.h" ] || : > "$ATV_REL/bundled-apps.h"
           [ -f "$ATV_REL/bundled-apps.json" ] || printf '{\"apps\": []}\n' > "$ATV_REL/bundled-apps.json"
           [ -f "$ATV_REL/bundled-apps-image.json" ] || printf '{}\n' > "$ATV_REL/bundled-apps-image.json"
+          [ -f "$ATV_REL/runtime-inputs.json" ] || printf '{}\n' > "$ATV_REL/runtime-inputs.json"
           mkdir -p "$ATV_REL/bundled-apps"
 
           rm -rf "$ASSETS_DIR"
