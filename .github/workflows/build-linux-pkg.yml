@@ -193,7 +193,10 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 https://github.com/maxton/LibOrbisPkg.git /tmp/LibOrbisPkg
-          dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained false -o /usr/local/bin/pkgtool
+          sed -i 's/<TargetFramework>netcoreapp3.0<\/TargetFramework>/<TargetFramework>net10.0<\/TargetFramework>/' \
+            /tmp/LibOrbisPkg/LibOrbisPkg.Core/LibOrbisPkg.Core.csproj \
+            /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj
+          dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained true -o /usr/local/bin/pkgtool
           chmod +x /usr/local/bin/pkgtool/PkgTool.Core
 
       - name: Copy android-tv-ps4 launcher files into ps4-multiboot workspace
