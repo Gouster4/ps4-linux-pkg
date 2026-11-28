@@ -75,7 +75,7 @@ git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a2
 if command -v apt-get >/dev/null 2>&1 && ! command -v clang-18 >/dev/null 2>&1; then
   sudo apt-get update
   sudo apt-get install -y \
-    git curl unzip xz-utils cpio libc6-dev python3 python3-pil \
+    git curl unzip xz-utils zstd cpio file libc6-dev python3 python3-pil \
     make gcc g++ clang-18 lld-18 binutils golang-go
 fi
 
@@ -319,7 +319,7 @@ download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
 [ -z "${LOADER}" ] && [ -n "${MB_LDR_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_LDR_NAME}" ] && LOADER="${MB_DL_DIR}/${MB_LDR_NAME}"
 [ -z "${LOADER_1402}" ] && [ -n "${MB_1402_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_1402_NAME}" ] && LOADER_1402="${MB_DL_DIR}/${MB_1402_NAME}"
 
-# --- 5. Patch downloaded bootargs.txt and initramfs.cpio.gz (leaving /user/home untouched) ---
+# --- 5. Patch downloaded bootargs.txt and initramfs (leaving /user/home untouched) ---
 if [ -f "${MB_DL_DIR}/bootargs.txt" ]; then
   python3 - "${MB_DL_DIR}/bootargs.txt" "${PKG_INSTALL_DIR}" "${VRAM}" <<'PY'
 import pathlib, re, sys
@@ -335,14 +335,48 @@ PY
 fi
 
 if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
+  INI_SRC="${MB_DL_DIR}/${MB_INI_NAME}"
   INI_UNPACK="${TMP_SCRIPTS}/initramfs_unpacked"
-  rm -rf "${INI_UNPACK}"
+  INI_REPACKED="${TMP_SCRIPTS}/initramfs_repacked.cpio.gz"
+  rm -rf "${INI_UNPACK}" "${INI_REPACKED}"
   mkdir -p "${INI_UNPACK}"
-  (
-    cd "${INI_UNPACK}"
-    gzip -dc "${MB_DL_DIR}/${MB_INI_NAME}" | cpio -idmv --no-absolute-filenames 2>/dev/null
-  )
-  python3 - "${INI_UNPACK}" "${PKG_INSTALL_DIR}" <<'PY'
+
+  MAGIC=$(file -b "${INI_SRC}" 2>/dev/null || true)
+  echo "Initramfs file info: ${MAGIC}"
+
+  DECOMP_OK=0
+  case "${MAGIC}" in
+    *gzip*)
+      if (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames); then
+        DECOMP_OK=1
+      fi
+      ;;
+    *XZ*|*xz*)
+      if (cd "${INI_UNPACK}" && xz -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames); then
+        DECOMP_OK=1
+      fi
+      ;;
+    *Zstandard*|*zstd*)
+      if (cd "${INI_UNPACK}" && zstd -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames); then
+        DECOMP_OK=1
+      fi
+      ;;
+    *cpio*)
+      if (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}"); then
+        DECOMP_OK=1
+      fi
+      ;;
+    *)
+      if (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" 2>/dev/null | cpio -idm --no-absolute-filenames 2>/dev/null); then
+        DECOMP_OK=1
+      elif (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}" 2>/dev/null); then
+        DECOMP_OK=1
+      fi
+      ;;
+  esac
+
+  if [ "${DECOMP_OK}" -eq 1 ]; then
+    python3 - "${INI_UNPACK}" "${PKG_INSTALL_DIR}" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 pkg_dir = sys.argv[2].encode("utf-8")
@@ -353,13 +387,18 @@ for p in root.rglob("*"):
             if b"/data/linux" in raw or b"/data/payloads" in raw:
                 p.write_bytes(raw.replace(b"/data/linux", pkg_dir).replace(b"/data/payloads", pkg_dir))
                 print("Patched inside initramfs:", p)
-        except Exception:
-            pass
+        except Exception as e:
+            print("Skip file:", p, e)
 PY
-  (
-    cd "${INI_UNPACK}"
-    find . -print0 | cpio --null -ov --format=newc 2>/dev/null | gzip -9 > "${MB_DL_DIR}/${MB_INI_NAME}"
-  )
+    (
+      cd "${INI_UNPACK}"
+      find . -mindepth 1 -print0 | cpio --null -o -H newc | gzip -9 > "${INI_REPACKED}"
+    )
+    cp -f "${INI_REPACKED}" "${INI_SRC}"
+    echo "Repacked initramfs -> ${INI_SRC}"
+  else
+    echo "Warning: Could not unpack ${INI_SRC} as cpio archive; keeping downloaded initramfs as-is."
+  fi
 fi
 
 # --- 6. Validate release loader binary ---
