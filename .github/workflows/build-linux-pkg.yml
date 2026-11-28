@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       sdk_url:
-        description: "Optional URL to a .tar.gz / .tar.xz / .zip OpenOrbis PS4 toolchain archive"
+        description: "Optional override URL to a .tar.gz / .tar.xz / .zip OpenOrbis PS4 toolchain archive"
         type: string
         default: ""
   schedule:
@@ -223,7 +223,7 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Unpack optional SDK archive, patch build-release.py, and build PKG when SDK is complete
+      - name: Fetch latest toolchain and latest release with samples, then build PKG
         id: build_pkg
         shell: bash
         env:
@@ -231,27 +231,101 @@ jobs:
           APP_ID: ${{ steps.cfg.outputs.app_id }}
           APP_NAME: ${{ steps.cfg.outputs.app_name }}
           SDK_URL: ${{ inputs.sdk_url }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ATV_REL="work/android-tv-ps4/releases/release-1.0"
           MB_DIR="work/ps4-multiboot"
           ASSETS_DIR="work/multiboot-assets"
 
-          if [ -n "${SDK_URL:-}" ]; then
-            curl -fSL "$SDK_URL" -o /tmp/wf_scripts/oo_sdk.archive
-            mkdir -p /tmp/wf_scripts/oo_sdk_unpack
-            case "$SDK_URL" in
-              *.zip) unzip -q /tmp/wf_scripts/oo_sdk.archive -d /tmp/wf_scripts/oo_sdk_unpack ;;
-              *) tar -xf /tmp/wf_scripts/oo_sdk.archive -C /tmp/wf_scripts/oo_sdk_unpack ;;
+          extract_archive() {
+            local archive="$1"
+            local dest="$2"
+            mkdir -p "$dest"
+            case "$archive" in
+              *.zip) unzip -qo "$archive" -d "$dest" ;;
+              *) tar -xf "$archive" -C "$dest" ;;
             esac
-            SRC_ROOT="/tmp/wf_scripts/oo_sdk_unpack"
-            SUB_COUNT=$(find "$SRC_ROOT" -mindepth 1 -maxdepth 1 -type d | wc -l)
-            if [ "$SUB_COUNT" -eq 1 ] && [ ! -d "$SRC_ROOT/include" ] && [ ! -d "$SRC_ROOT/lib" ]; then
-              SRC_ROOT=$(find "$SRC_ROOT" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            local top_dirs
+            top_dirs=$(find "$dest" -mindepth 1 -maxdepth 1 -type d)
+            local count
+            count=$(printf "%s\n" "$top_dirs" | grep -c . || true)
+            if [ "$count" -eq 1 ] && [ ! -d "$dest/include" ] && [ ! -d "$dest/lib" ] && [ ! -d "$dest/samples" ]; then
+              cp -rn "$top_dirs"/* "$dest/" 2>/dev/null || true
             fi
-            cp -rn "$SRC_ROOT"/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+          }
+
+          : > /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'import json, pathlib, re, sys' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'releases = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'if not isinstance(releases, list): releases = []' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'tc_url = ""; tc_tag = ""; tc_name = ""' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'for r in releases:' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    assets = r.get("assets") or []' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    tc = [a for a in assets if re.match(r"^toolchain-llvm-18(\..*)?\.zip$", a.get("name", ""))]' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    if not tc:' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        tc = [a for a in assets if a.get("name", "").startswith("toolchain-") and a.get("name", "").endswith(".zip")]' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    if tc:' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        tc_url = tc[0].get("browser_download_url", "")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        tc_tag = r.get("tag_name", "")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        tc_name = tc[0].get("name", "")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        break' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'smp_url = ""; smp_tag = ""; smp_name = ""' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'for r in releases:' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    assets = r.get("assets") or []' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    smp = [a for a in assets if re.match(r"^samples-pkg-llvm-18(\..*)?\.zip$", a.get("name", ""))]' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    if not smp:' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        smp = [a for a in assets if re.match(r"^samples-elf-llvm-18(\..*)?\.zip$", a.get("name", ""))]' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    if not smp:' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        smp = [a for a in assets if a.get("name", "").startswith("samples-") and a.get("name", "").endswith(".zip")]' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '    if smp:' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        smp_url = smp[0].get("browser_download_url", "")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        smp_tag = r.get("tag_name", "")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        smp_name = smp[0].get("name", "")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' '        break' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'print(f"TC_TAG={tc_tag}")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'print(f"TC_NAME={tc_name}")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'print(f"TC_URL={tc_url}")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'print(f"SMP_TAG={smp_tag}")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'print(f"SMP_NAME={smp_name}")' >> /tmp/wf_scripts/select_oo_assets.py
+          printf '%s\n' 'print(f"SMP_URL={smp_url}")' >> /tmp/wf_scripts/select_oo_assets.py
+
+          if [ -n "${SDK_URL:-}" ]; then
+            echo "Downloading override SDK archive from sdk_url..."
+            curl -fSL "$SDK_URL" -o /tmp/wf_scripts/override_sdk.archive
+            extract_archive /tmp/wf_scripts/override_sdk.archive /tmp/wf_scripts/override_unpack
+            cp -rn /tmp/wf_scripts/override_unpack/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+          else
+            AUTH_HDR=()
+            [ -n "${GH_TOKEN:-}" ] && AUTH_HDR=(-H "Authorization: Bearer ${GH_TOKEN}")
+            curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
+              "https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases?per_page=30" \
+              -o /tmp/wf_scripts/oo_releases.json
+            eval "$(python3 /tmp/wf_scripts/select_oo_assets.py /tmp/wf_scripts/oo_releases.json)"
+            echo "Selected toolchain: release=${TC_TAG:-none} asset=${TC_NAME:-none}"
+            echo "Selected samples:   release=${SMP_TAG:-none} asset=${SMP_NAME:-none}"
+
+            if [ -n "${TC_URL:-}" ]; then
+              curl -fSL "$TC_URL" -o "/tmp/wf_scripts/${TC_NAME}"
+              extract_archive "/tmp/wf_scripts/${TC_NAME}" /tmp/wf_scripts/tc_unpack
+              cp -rn /tmp/wf_scripts/tc_unpack/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+            fi
+
+            if [ -n "${SMP_URL:-}" ]; then
+              curl -fSL "$SMP_URL" -o "/tmp/wf_scripts/${SMP_NAME}"
+              extract_archive "/tmp/wf_scripts/${SMP_NAME}" /tmp/wf_scripts/smp_unpack
+              cp -rn /tmp/wf_scripts/smp_unpack/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+            fi
           fi
 
+          # Normalize paths if toolchain archive extracts under a subfolder like OpenOrbis-PS4-Toolchain or ps4
+          for sub in "${OO_PS4_TOOLCHAIN}/OpenOrbis-PS4-Toolchain" "${OO_PS4_TOOLCHAIN}/openorbis"; do
+            if [ -d "$sub" ]; then
+              cp -rn "$sub"/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+            fi
+          done
+
+          # Patch strict assertions in build-release.py so multiboot assets are accepted
           : > /tmp/wf_scripts/patch_build_release.py
           printf '%s\n' 'import pathlib, sys' >> /tmp/wf_scripts/patch_build_release.py
           printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/patch_build_release.py
@@ -286,39 +360,25 @@ jobs:
             cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
           fi
 
-          missing=0
-          for req in \
-            "${OO_PS4_TOOLCHAIN}/lib/crt1.o" \
-            "${OO_PS4_TOOLCHAIN}/lib/link.x" \
-            "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" \
-            "${OO_PS4_TOOLCHAIN}/samples/hello_world/sce_module/libc.prx"
-          do
-            if [ ! -e "$req" ]; then
-              echo "MISSING: $req"
-              missing=1
-            fi
-          done
+          echo "=== /opt/openorbis contents check ==="
+          find "${OO_PS4_TOOLCHAIN}" -maxdepth 3 -ls
 
-          if [ "$missing" -eq 0 ]; then
-            python3 "$ATV_REL/prepare-build.py" \
-              --sdk "${OO_PS4_TOOLCHAIN}" \
-              --libjbc work/libjbc \
-              --payload-sdk work/ps4-payload-sdk \
-              --output work/prepared
+          python3 "$ATV_REL/prepare-build.py" \
+            --sdk "${OO_PS4_TOOLCHAIN}" \
+            --libjbc work/libjbc \
+            --payload-sdk work/ps4-payload-sdk \
+            --output work/prepared
 
-            python3 "$ATV_REL/build-release.py" \
-              --sdk "${OO_PS4_TOOLCHAIN}" \
-              --template work/prepared/template \
-              --objects work/prepared/objects \
-              --runtime work/runtime-libs \
-              --assets "$ASSETS_DIR" \
-              --probe-build work/prepared/payload \
-              --probe-linker "$ATV_REL/helpers/linker.x" \
-              --build work/package \
-              --output work/dist
-          else
-            echo "Still missing SDK sysroot/CRT/sample files above; supply sdk_url or populate /opt/openorbis."
-          fi
+          python3 "$ATV_REL/build-release.py" \
+            --sdk "${OO_PS4_TOOLCHAIN}" \
+            --template work/prepared/template \
+            --objects work/prepared/objects \
+            --runtime work/runtime-libs \
+            --assets "$ASSETS_DIR" \
+            --probe-build work/prepared/payload \
+            --probe-linker "$ATV_REL/helpers/linker.x" \
+            --build work/package \
+            --output work/dist
 
           find work/dist -type f -name "*.pkg" -size +0c -exec cp -f {} work/pkg-out/ \; 2>/dev/null || true
           if compgen -G "work/pkg-out/*.pkg" > /dev/null; then
