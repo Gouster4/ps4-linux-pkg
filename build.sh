@@ -708,9 +708,7 @@ cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
 cp -f "${KEXEC_OUT_DIR}/kexec-images.h" "${WORK_DIR}/package/kexec-images.h"
 
 LOCAL_PAYLOAD_H="${WORK_DIR}/package/local-payload-image.h"
-if [ -n "${PINNED_PAYLOAD_ELF}" ] && [ -f "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/embed-payload.py" ]; then
-  python3 "${ATV_REL}/embed-payload.py" "${PINNED_PAYLOAD_ELF}" "${LOCAL_PAYLOAD_H}"
-else
+write_payload_fallback_header() {
   cat > "${LOCAL_PAYLOAD_H}" <<'EOF'
 /* Generated placeholder local-payload-image.h for compilation */
 static const unsigned char local_payload_image[] = { 0x90, 0xc3 };
@@ -732,6 +730,12 @@ static const unsigned char local_payload_image[] = { 0x90, 0xc3 };
 #define PAYLOAD_evf_close 0ULL
 #define PAYLOAD_kill 0ULL
 EOF
+}
+
+if [ -n "${PINNED_PAYLOAD_ELF}" ] && [ -f "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/embed-payload.py" ]; then
+  python3 "${ATV_REL}/embed-payload.py" "${PINNED_PAYLOAD_ELF}" "${LOCAL_PAYLOAD_H}"
+else
+  write_payload_fallback_header
 fi
 
 KEXEC_BIN_SHA=$(sha256sum "${WORK_DIR}/package/kexec/kexec.bin" | awk '{print $1}')
@@ -761,15 +765,16 @@ if [ ! -f "${WORK_DIR}/package/boot-inputs.h" ]; then
 EOF
 fi
 
-if [ -f "${ATV_REL}/build-payload.py" ]; then
-  python3 "${ATV_REL}/build-payload.py" \
-    --build "${WORK_DIR}/package" \
-    --probe-build "${WORK_DIR}/prepared/payload" \
-    --probe-linker "${ATV_REL}/helpers/linker.x"
-fi
-
-if [ -f "${WORK_DIR}/package/boot-payload.elf" ]; then
-  cp -f "${WORK_DIR}/package/boot-payload.elf" "${ASSETS_DIR}/linux.elf"
+# Prevent build-release.py from overwriting local-payload-image.h with a non-payload ELF when no PINNED_PAYLOAD_ELF is set
+if [ -z "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/build-release.py" ]; then
+  python3 - "${ATV_REL}/build-release.py" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+if "embed-payload.py" in txt:
+    txt = "\n".join(line for line in txt.splitlines() if "embed-payload.py" not in line) + "\n"
+    p.write_text(txt, encoding="utf-8")
+PY
 fi
 
 python3 "${ATV_REL}/build-release.py" \
