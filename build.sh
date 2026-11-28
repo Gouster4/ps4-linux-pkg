@@ -80,8 +80,8 @@ git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a2
 if command -v apt-get >/dev/null 2>&1 && ! command -v clang-18 >/dev/null 2>&1; then
   sudo apt-get update
   sudo apt-get install -y \
-    git curl unzip xz-utils zstd cpio file libc6-dev python3 python3-pil \
-    make gcc g++ clang-18 lld-18 binutils golang-go
+    git curl unzip xz-utils zstd cpio file libc6-dev libssl3 libssl-dev \
+    python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
 fi
 
 command -v clang-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
