@@ -12,6 +12,7 @@ MB_DIR="${WORK_DIR}/ps4-multiboot"
 MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
 ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
 LOADER_SRC_DIR="${ATV_REL}/loader-source/linux"
+KEXEC_COMMON_DIR="${LOADER_SRC_DIR}/ps4-kexec-common"
 ASSETS_DIR="${WORK_DIR}/multiboot-assets"
 PKG_OUT_DIR="${WORK_DIR}/pkg-out"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
@@ -451,7 +452,7 @@ find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 8. Stage patched release files into assets & build linux.elf from loader-source/linux ---
+# --- 8. Stage patched release files into assets & build linux.elf ---
 rm -rf "${ASSETS_DIR}"
 mkdir -p "${ASSETS_DIR}"
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
@@ -484,13 +485,20 @@ python3 "${ATV_REL}/prepare-build.py" \
   --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
   --output "${WORK_DIR}/prepared"
 
-if [ ! -f "${LOADER_SRC_DIR}/Makefile" ]; then
-  echo "Error: Makefile not found in ${LOADER_SRC_DIR}"
+MAKE_DIR=""
+if [ -f "${LOADER_SRC_DIR}/Makefile" ]; then
+  MAKE_DIR="${LOADER_SRC_DIR}"
+elif [ -f "${KEXEC_COMMON_DIR}/Makefile" ]; then
+  MAKE_DIR="${KEXEC_COMMON_DIR}"
+fi
+
+if [ -z "${MAKE_DIR}" ]; then
+  echo "Error: Makefile not found in ${LOADER_SRC_DIR} or ${KEXEC_COMMON_DIR}"
   exit 1
 fi
 
-echo "Building loader from ${LOADER_SRC_DIR}..."
-make -C "${LOADER_SRC_DIR}" \
+echo "Building loader from ${MAKE_DIR}..."
+make -C "${MAKE_DIR}" \
   OO_PS4_TOOLCHAIN="${OO_PS4_TOOLCHAIN}" \
   PS4SDK="${WORK_DIR}/ps4-payload-sdk" \
   PS4PAYLOADSDK="${WORK_DIR}/ps4-payload-sdk" \
@@ -499,8 +507,8 @@ make -C "${LOADER_SRC_DIR}" \
 
 BUILT_ELF=$(find "${LOADER_SRC_DIR}" -maxdepth 3 -name "*.elf" -type f 2>/dev/null | head -n 1 || true)
 if [ -z "${BUILT_ELF}" ] || [ ! -f "${BUILT_ELF}" ]; then
-  echo "Error: make succeeded in ${LOADER_SRC_DIR}, but no .elf file was produced."
-  ls -la "${LOADER_SRC_DIR}"
+  echo "Error: make succeeded in ${MAKE_DIR}, but no .elf file was produced."
+  ls -la "${LOADER_SRC_DIR}" "${KEXEC_COMMON_DIR}" 2>/dev/null || true
   exit 1
 fi
 
