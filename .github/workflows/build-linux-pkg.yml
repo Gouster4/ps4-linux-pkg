@@ -183,14 +183,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils golang-go
 
+          rm -f /usr/local/bin/create-fself
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
-          GO_PKG_DIR=$(find /tmp/create-fself -maxdepth 3 -name "*.go" -printf '%h\n' | head -n 1 || true)
-          test -n "$GO_PKG_DIR"
+          MAIN_FILE=$(grep -rn --include="*.go" -E 'func main\(' /tmp/create-fself | head -n 1 | cut -d: -f1 || true)
+          test -n "$MAIN_FILE"
+          GO_MAIN_DIR=$(dirname "$MAIN_FILE")
           (
-            cd "$GO_PKG_DIR"
+            cd "$GO_MAIN_DIR"
             GO111MODULE=off go build -o /usr/local/bin/create-fself .
           )
           chmod +x /usr/local/bin/create-fself
+          file /usr/local/bin/create-fself
           /usr/local/bin/create-fself --help || true
 
       - name: Setup .NET SDK
