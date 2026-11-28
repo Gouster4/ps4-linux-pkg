@@ -211,7 +211,7 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Patch build-release.py and check required OpenOrbis SDK inputs
+      - name: Populate OpenOrbis toolchain files and run prepare-build.py + build-release.py
         id: build_pkg
         shell: bash
         env:
@@ -224,6 +224,22 @@ jobs:
           MB_DIR="work/ps4-multiboot"
           ASSETS_DIR="work/multiboot-assets"
 
+          # Clone OpenOrbis-PS4-Toolchain repo and copy any headers/samples/scripts if present
+          rm -rf /tmp/OpenOrbis-PS4-Toolchain
+          git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git /tmp/OpenOrbis-PS4-Toolchain || true
+          if [ -d /tmp/OpenOrbis-PS4-Toolchain/include ]; then
+            cp -r /tmp/OpenOrbis-PS4-Toolchain/include/* "${OO_PS4_TOOLCHAIN}/include/" 2>/dev/null || true
+          fi
+          if [ -d /tmp/OpenOrbis-PS4-Toolchain/samples ]; then
+            mkdir -p "${OO_PS4_TOOLCHAIN}/samples"
+            cp -r /tmp/OpenOrbis-PS4-Toolchain/samples/* "${OO_PS4_TOOLCHAIN}/samples/" 2>/dev/null || true
+          fi
+          if [ -d /tmp/OpenOrbis-PS4-Toolchain/lib ]; then
+            cp -r /tmp/OpenOrbis-PS4-Toolchain/lib/* "${OO_PS4_TOOLCHAIN}/lib/" 2>/dev/null || true
+          fi
+          find /tmp/OpenOrbis-PS4-Toolchain -maxdepth 4 2>/dev/null || true
+
+          # Patch strict assertions in build-release.py so multiboot assets are accepted
           : > /tmp/wf_scripts/patch_build_release.py
           printf '%s\n' 'import pathlib, sys' >> /tmp/wf_scripts/patch_build_release.py
           printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/patch_build_release.py
@@ -289,7 +305,7 @@ jobs:
               --build work/package \
               --output work/dist
           else
-            echo "Skipping prepare-build.py and build-release.py because OpenOrbis SDK crt1.o/link.x/create-gp4/samples are missing."
+            echo "Still missing SDK files above; inspect the OpenOrbis repo tree printed above."
           fi
 
           find work/dist -type f -name "*.pkg" -size +0c -exec cp -f {} work/pkg-out/ \; 2>/dev/null || true
