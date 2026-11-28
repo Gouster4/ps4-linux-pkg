@@ -143,8 +143,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf work
-          mkdir -p work
+          rm -rf work /tmp/wf_scripts
+          mkdir -p work /tmp/wf_scripts
 
           git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
           git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
@@ -158,6 +158,14 @@ jobs:
           sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
           sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
 
+          : > /tmp/wf_scripts/clean_mod.py
+          printf '%s\n' 'import pathlib, re, sys' >> /tmp/wf_scripts/clean_mod.py
+          printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/clean_mod.py
+          printf '%s\n' 'txt = p.read_text(encoding="utf-8", errors="replace")' >> /tmp/wf_scripts/clean_mod.py
+          printf '%s\n' 'txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt)' >> /tmp/wf_scripts/clean_mod.py
+          printf '%s\n' 'txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M)' >> /tmp/wf_scripts/clean_mod.py
+          printf '%s\n' 'p.write_text(txt, encoding="utf-8")' >> /tmp/wf_scripts/clean_mod.py
+
           # Build create-fself from OpenOrbis source
           rm -rf /tmp/create-fself
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
@@ -166,14 +174,7 @@ jobs:
           fi
           for modfile in /tmp/create-fself/cmd/create-fself/go.mod /tmp/create-fself/pkg/fself/go.mod /tmp/create-fself/pkg/oelf/go.mod; do
             if [ -f "$modfile" ]; then
-              python3 -c '
-import pathlib, re
-p = pathlib.Path("'"$modfile"'")
-txt = p.read_text(encoding="utf-8", errors="replace")
-txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt)
-txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M)
-p.write_text(txt, encoding="utf-8")
-'
+              python3 /tmp/wf_scripts/clean_mod.py "$modfile"
             fi
           done
           (
@@ -247,7 +248,7 @@ p.write_text(txt, encoding="utf-8")
             cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
           fi
 
-          # Inspect build-release.py CLI/SDK requirements and run if SDK headers/libs are present
+          # Inspect build-release.py CLI/SDK requirements
           python3 "$ATV_REL/build-release.py" --help || true
 
       - name: Upload artifact
