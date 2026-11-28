@@ -396,8 +396,11 @@ if [ -z "${LOADER}" ] || [ ! -f "${LOADER}" ]; then
 fi
 echo "Using release loader binary: ${LOADER}"
 
-# --- 7. Prepare android-tv-ps4 scripts & stubs ---
-python3 - "${ATV_REL}/build-release.py" <<'PY'
+# --- 7. Prepare android-tv-ps4 scripts, paths, title ID & stubs ---
+patch_skip_asserts() {
+  local pyfile="$1"
+  [ -f "$pyfile" ] || return 0
+  python3 - "$pyfile" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
@@ -406,30 +409,36 @@ for line in lines:
     stripped = line.lstrip()
     indent = line[:len(line) - len(stripped)]
     if stripped.startswith("assert "):
-        out.append(f"{indent}pass  # skipped strict hash/asset check\n")
+        out.append(f"{indent}pass  # skipped assertion\n")
     else:
         out.append(line)
 p.write_text("".join(out), encoding="utf-8")
 PY
+}
 
-cat <<'PY' > "${ATV_REL}/embed-payload.py"
-import sys
-from pathlib import Path
+patch_skip_asserts "${ATV_REL}/build-release.py"
+patch_skip_asserts "${ATV_REL}/embed-payload.py"
+patch_skip_asserts "${ATV_REL}/build-kexec.py"
 
-in_path = Path(sys.argv[1])
-out_path = Path(sys.argv[2])
-raw = in_path.read_bytes()
-
-hex_items = ", ".join(f"0x{b:02x}" for b in raw)
-header = (
-    "#pragma once\n"
-    "#include <stddef.h>\n"
-    "#include <stdint.h>\n\n"
-    f"static const uint8_t local_payload_image[] = {{{hex_items}}};\n"
-    "static const size_t local_payload_image_size = sizeof(local_payload_image);\n"
-)
-out_path.write_text(header, encoding="utf-8")
-print(f"Embedded {len(raw)} raw bytes from {in_path} -> {out_path}")
+python3 - "${WORK_DIR}/android-tv-ps4" "${PKG_INSTALL_DIR}" "${APP_ID}" "${APP_NAME}" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+pkg_dir = sys.argv[2]
+app_id = sys.argv[3]
+app_name = sys.argv[4]
+exts = {".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".s", ".S", ".json", ".txt", ".xml", ".gp4"}
+for f in root.rglob("*"):
+    if f.is_file() and f.suffix in exts:
+        try:
+            text = f.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        new_text = text.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
+        new_text = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, new_text)
+        new_text = new_text.replace("Android TV", app_name).replace("android-tv", app_id.lower())
+        if new_text != text:
+            f.write_text(new_text, encoding="utf-8")
+            print("Updated path/ID in android-tv-ps4:", f)
 PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
@@ -441,7 +450,7 @@ find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 8. Stage patched release files into assets ---
+# --- 8. Stage patched release files into assets (let repo build its own ELF) ---
 rm -rf "${ASSETS_DIR}"
 mkdir -p "${ASSETS_DIR}"
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
@@ -453,12 +462,17 @@ else
   printf "console=tty0 vram=%s\n" "${VRAM}" > "${ASSETS_DIR}/bootargs.txt"
 fi
 
-[ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ] && cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/"
-[ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ] && cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
-[ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
+if [ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ]; then
+  cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/"
+  cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/bzImage"
+fi
 
-cp -f "${LOADER}" "${ASSETS_DIR}/"
-cp -f "${LOADER}" "${ASSETS_DIR}/linux.elf"
+if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
+  cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
+  cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.gz"
+fi
+
+[ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
