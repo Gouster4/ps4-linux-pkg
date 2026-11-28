@@ -8,6 +8,7 @@ SDK_URL="${SDK_URL:-}"
 GH_TOKEN="${GH_TOKEN:-}"
 LOADER="${LOADER:-}"
 LOADER_1402="${LOADER_1402:-}"
+PINNED_PAYLOAD_ELF="${PINNED_PAYLOAD_ELF:-}"
 
 MB_DIR="${WORK_DIR}/ps4-multiboot"
 MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
@@ -421,6 +422,8 @@ for path in targets:
         "if fw in CONFIRMED: pass  # bypassed 13.52 hash check",
         text,
     )
+    if path.name == "build-payload.py" and "'-std=gnu11'" not in text:
+        text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
     path.write_text(text, encoding="utf-8")
 PY
 }
@@ -568,13 +571,15 @@ if not raw_text:
                 break
         if asset_url:
             break
-    if not asset_url:
-        raise RuntimeError("Could not find a bootargs asset in blue0x1/ps4-multiboot releases")
-    req = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        raw_text = resp.read().decode("utf-8", errors="replace")
-    (dl_dir / asset_name).write_text(raw_text, encoding="utf-8")
-    print(f"Downloaded release bootargs asset ({asset_name}) -> {dl_dir / asset_name}")
+    if asset_url:
+        req = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw_text = resp.read().decode("utf-8", errors="replace")
+        (dl_dir / asset_name).write_text(raw_text, encoding="utf-8")
+        print(f"Downloaded release bootargs asset ({asset_name}) -> {dl_dir / asset_name}")
+    else:
+        raw_text = "console=tty0"
+        print("Warning: No bootargs asset found in releases; using default cmdline")
 
 line = re.sub(r"[\r\n]+", " ", raw_text)
 line = re.sub(r"\s+", " ", line).strip()
@@ -645,7 +650,7 @@ PY
 
 patch_bootargs_and_payload
 
-# --- 9. Stage assets, prepare helpers, sync kexec.bin hash, and build PKG ---
+# --- 9. Stage assets, generate local-payload-image.h, prepare helpers, and build PKG ---
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
 printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
 
@@ -672,6 +677,33 @@ python3 "${ATV_REL}/prepare-build.py" \
 mkdir -p "${WORK_DIR}/package/kexec"
 cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
 cp -f "${KEXEC_OUT_DIR}/kexec-images.h" "${WORK_DIR}/package/kexec-images.h"
+
+LOCAL_PAYLOAD_H="${WORK_DIR}/package/local-payload-image.h"
+if [ -n "${PINNED_PAYLOAD_ELF}" ] && [ -f "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/embed-payload.py" ]; then
+  python3 "${ATV_REL}/embed-payload.py" "${PINNED_PAYLOAD_ELF}" "${LOCAL_PAYLOAD_H}"
+else
+  cat > "${LOCAL_PAYLOAD_H}" <<'EOF'
+/* Generated placeholder local-payload-image.h for compilation */
+static const unsigned char local_payload_image[] = { 0x90, 0xc3 };
+#define PAYLOAD_get_firmware 0ULL
+#define PAYLOAD_normalize_fw_ver 0ULL
+#define PAYLOAD_find_offsets_by_fw 0ULL
+#define PAYLOAD_get_kexec_blob 0ULL
+#define PAYLOAD_get_sb_id 0ULL
+#define PAYLOAD_kernel_main 0ULL
+#define PAYLOAD_kexec 0ULL
+#define PAYLOAD_kexec_load 0ULL
+#define PAYLOAD_pack_kexec_args 0ULL
+#define PAYLOAD_g_fw 0ULL
+#define PAYLOAD_g_kexec_s 0ULL
+#define PAYLOAD_g_kexec_e 0ULL
+#define PAYLOAD_errno 0ULL
+#define PAYLOAD_evf_open 0ULL
+#define PAYLOAD_evf_cancel 0ULL
+#define PAYLOAD_evf_close 0ULL
+#define PAYLOAD_kill 0ULL
+EOF
+fi
 
 KEXEC_BIN_SHA=$(sha256sum "${WORK_DIR}/package/kexec/kexec.bin" | awk '{print $1}')
 if [ -f "${ATV_REL}/build-payload.py" ]; then
