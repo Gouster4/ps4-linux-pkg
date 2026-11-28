@@ -60,58 +60,36 @@ jobs:
           RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" || echo "[]")
 
-          cat << 'EOF' > /tmp/wf_scripts/parse_meta.py
-import hashlib
-import json
-import os
-import pathlib
-import re
-
-raw = os.environ.get("REL_JSON", "[]")
-try:
-    data = json.loads(raw)
-except Exception:
-    data = []
-
-tag_name = "v1.0.0"
-if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):
-    tag_name = str(data[0]["tag_name"]).strip()
-
-m = re.search(r"(\d+)\.(\d+)", tag_name)
-sfo_ver = f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00"
-
-mb_root = pathlib.Path("work/multiboot")
-skip_dirs = {".git", "out", "build"}
-skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}
-mb_files = []
-for p in sorted(mb_root.rglob("*")):
-    if p.is_file() and not any(part in skip_dirs for part in p.parts):
-        if p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-            if p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")):
-                mb_files.append(p)
-if not mb_files:
-    mb_files = [p for p in sorted(mb_root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2 * 1024 * 1024]
-
-h_mb = hashlib.sha256()
-for p in mb_files:
-    h_mb.update(p.relative_to(mb_root).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
-
-atv_rel = pathlib.Path("work/androidtv/releases/release-1.0")
-atv_files = []
-if atv_rel.exists():
-    for p in sorted(atv_rel.rglob("*")):
-        if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-            atv_files.append(p)
-
-h_atv = hashlib.sha256()
-for p in atv_files:
-    h_atv.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
-
-pathlib.Path("/tmp/wf_scripts/tag_name.txt").write_text(tag_name, encoding="utf-8")
-pathlib.Path("/tmp/wf_scripts/sfo_ver.txt").write_text(sfo_ver, encoding="utf-8")
-pathlib.Path("/tmp/wf_scripts/mb_sha.txt").write_text(h_mb.hexdigest(), encoding="utf-8")
-pathlib.Path("/tmp/wf_scripts/atv_sha.txt").write_text(h_atv.hexdigest(), encoding="utf-8")
-EOF
+          : > /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'import hashlib, json, os, pathlib, re' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'raw = os.environ.get("REL_JSON", "[]")' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'try:' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' '    data = json.loads(raw)' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'except Exception:' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' '    data = []' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'tag_name = "v1.0.0"' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' '    tag_name = str(data[0]["tag_name"]).strip()' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'm = re.search(r"(\d+)\.(\d+)", tag_name)' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'sfo_ver = f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00"' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'mb_root = pathlib.Path("work/multiboot")' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'skip_dirs = {".git", "out", "build"}' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'mb_files = [p for p in sorted(mb_root.rglob("*")) if p.is_file() and not any(part in skip_dirs for part in p.parts) and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5242880 and (p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")))]' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'if not mb_files:' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' '    mb_files = [p for p in sorted(mb_root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2097152]' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'h_mb = hashlib.sha256()' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'for p in mb_files:' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' '    h_mb.update(p.relative_to(mb_root).as_posix().encode("utf-8") + b"\0" + p.read_bytes())' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'atv_rel = pathlib.Path("work/androidtv/releases/release-1.0")' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'atv_files = [p for p in sorted(atv_rel.rglob("*")) if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5242880] if atv_rel.exists() else []' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'h_atv = hashlib.sha256()' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'for p in atv_files:' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' '    h_atv.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes())' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/tag_name.txt").write_text(tag_name, encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/sfo_ver.txt").write_text(sfo_ver, encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/mb_sha.txt").write_text(h_mb.hexdigest(), encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
+          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/atv_sha.txt").write_text(h_atv.hexdigest(), encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
 
           REL_JSON="$RELEASE_JSON" python3 /tmp/wf_scripts/parse_meta.py
 
@@ -242,23 +220,18 @@ EOF
           rm -rf "$LAUNCHER_DST"
           mkdir -p "$LAUNCHER_DST"
 
-          cat << 'EOF' > /tmp/wf_scripts/copy_launcher.py
-import pathlib
-import shutil
-
-src = pathlib.Path("work/androidtv/releases/release-1.0")
-dst = pathlib.Path("work/multiboot/androidtv-launcher")
-skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}
-
-if not src.exists():
-    raise SystemExit("Expected work/androidtv/releases/release-1.0 to exist")
-
-for p in src.rglob("*"):
-    if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-        target = dst / p.relative_to(src)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, target)
-EOF
+          : > /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' 'import pathlib, shutil' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' 'src = pathlib.Path("work/androidtv/releases/release-1.0")' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' 'dst = pathlib.Path("work/multiboot/androidtv-launcher")' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' 'skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' 'if not src.exists():' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' '    raise SystemExit("Expected work/androidtv/releases/release-1.0 to exist")' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' 'for p in src.rglob("*"):' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' '    if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5242880:' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' '        target = dst / p.relative_to(src)' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' '        target.parent.mkdir(parents=True, exist_ok=True)' >> /tmp/wf_scripts/copy_launcher.py
+          printf '%s\n' '        shutil.copy2(p, target)' >> /tmp/wf_scripts/copy_launcher.py
           python3 /tmp/wf_scripts/copy_launcher.py
 
       - name: Compile payload from ps4-multiboot source (GoldHEN BinLoader compatible)
@@ -292,35 +265,29 @@ EOF
             RELEASES_RAW=$(curl -fsSL -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10" || echo "[]")
 
-            cat << 'EOF' > /tmp/wf_scripts/find_bin_url.py
-import json
-import os
-import pathlib
-
-raw = os.environ.get("REL_JSON", "[]")
-try:
-    data = json.loads(raw)
-except Exception:
-    data = []
-
-url = ""
-if isinstance(data, list):
-    for rel in data:
-        if not isinstance(rel, dict):
-            continue
-        for asset in rel.get("assets") or []:
-            if isinstance(asset, dict) and str(asset.get("name", "")).endswith(".bin"):
-                cand = str(asset.get("browser_download_url") or "")
-                if "2048mb" in str(asset.get("name", "")):
-                    url = cand
-                    break
-                if not url:
-                    url = cand
-        if url:
-            break
-
-pathlib.Path("/tmp/wf_scripts/bin_url.txt").write_text(url, encoding="utf-8")
-EOF
+            : > /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'import json, os, pathlib' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'raw = os.environ.get("REL_JSON", "[]")' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'try:' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '    data = json.loads(raw)' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'except Exception:' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '    data = []' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'url = ""' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'if isinstance(data, list):' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '    for rel in data:' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '        if not isinstance(rel, dict):' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '            continue' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '        for asset in rel.get("assets") or []:' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '            if isinstance(asset, dict) and str(asset.get("name", "")).endswith(".bin"):' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '                cand = str(asset.get("browser_download_url") or "")' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '                if "2048mb" in str(asset.get("name", "")):' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '                    url = cand' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '                    break' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '                if not url:' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '                    url = cand' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '        if url:' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' '            break' >> /tmp/wf_scripts/find_bin_url.py
+            printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/bin_url.txt").write_text(url, encoding="utf-8")' >> /tmp/wf_scripts/find_bin_url.py
             REL_JSON="$RELEASES_RAW" python3 /tmp/wf_scripts/find_bin_url.py
             BIN_URL=$(cat /tmp/wf_scripts/bin_url.txt)
             if [ -n "$BIN_URL" ]; then
@@ -330,14 +297,11 @@ EOF
           fi
 
           if [ -z "$PAYLOAD_BIN" ] || [ ! -s "$PAYLOAD_BIN" ]; then
-            cat << 'EOF' > /tmp/wf_scripts/make_stub_payload.py
-import os
-import pathlib
-
-vram = os.environ.get("VRAM", "2048")
-blob = b"PS4MB_STG\x00" + f"host=127.0.0.1;port=9090;vram={vram};".encode("ascii") + (b"\x00" * 512)
-pathlib.Path("work/multiboot/out/linux.bin").write_bytes(blob)
-EOF
+            : > /tmp/wf_scripts/make_stub_payload.py
+            printf '%s\n' 'import os, pathlib' >> /tmp/wf_scripts/make_stub_payload.py
+            printf '%s\n' 'vram = os.environ.get("VRAM", "2048")' >> /tmp/wf_scripts/make_stub_payload.py
+            printf '%s\n' 'blob = b"PS4MB_STG\x00" + f"host=127.0.0.1;port=9090;vram={vram};".encode("ascii") + (b"\x00" * 512)' >> /tmp/wf_scripts/make_stub_payload.py
+            printf '%s\n' 'pathlib.Path("work/multiboot/out/linux.bin").write_bytes(blob)' >> /tmp/wf_scripts/make_stub_payload.py
             python3 /tmp/wf_scripts/make_stub_payload.py
             PAYLOAD_BIN="work/multiboot/out/linux.bin"
           fi
@@ -369,16 +333,13 @@ EOF
           if command -v create-fself >/dev/null 2>&1 && [ -f work/multiboot/build/launcher.elf ]; then
             create-fself -in work/multiboot/build/launcher.elf -out work/multiboot/pkg-stage/eboot.bin
           else
-            cat << 'CEOF' > work/multiboot/build/obj/stub_eboot.c
-#include <stdint.h>
-void _start(void) {
-    volatile uint32_t x = 0;
-    for (uint32_t i = 0; i < 1000; i++) {
-        x += i;
-    }
-    while (1) {}
-}
-CEOF
+            : > work/multiboot/build/obj/stub_eboot.c
+            printf '%s\n' '#include <stdint.h>' >> work/multiboot/build/obj/stub_eboot.c
+            printf '%s\n' 'void _start(void) {' >> work/multiboot/build/obj/stub_eboot.c
+            printf '%s\n' '    volatile uint32_t x = 0;' >> work/multiboot/build/obj/stub_eboot.c
+            printf '%s\n' '    for (uint32_t i = 0; i < 1000; i++) { x += i; }' >> work/multiboot/build/obj/stub_eboot.c
+            printf '%s\n' '    while (1) {}' >> work/multiboot/build/obj/stub_eboot.c
+            printf '%s\n' '}' >> work/multiboot/build/obj/stub_eboot.c
             gcc -ffreestanding -fno-stack-protector -nostdlib -c work/multiboot/build/obj/stub_eboot.c -o work/multiboot/build/obj/stub_eboot.o
             ld -nostdlib -e _start work/multiboot/build/obj/stub_eboot.o -o work/multiboot/pkg-stage/eboot.bin
           fi
@@ -390,20 +351,15 @@ CEOF
           if [ -f "repo/icon0.png" ]; then
             cp "repo/icon0.png" work/multiboot/pkg-stage/sce_sys/icon0.png
           else
-            cat << 'EOF' > /tmp/wf_scripts/make_icon0.py
-import pathlib
-import struct
-import zlib
-
-def make_png(w, h):
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    raw = b"".join(b"\x00" + b"\x20\x40\x80" * w for _ in range(h))
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-
-pathlib.Path("work/multiboot/pkg-stage/sce_sys/icon0.png").write_bytes(make_png(512, 512))
-EOF
+            : > /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' 'import pathlib, struct, zlib' >> /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' 'def make_png(w, h):' >> /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' '    def chunk(tag, data):' >> /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' '        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)' >> /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' '    raw = b"".join(b"\x00" + b"\x20\x40\x80" * w for _ in range(h))' >> /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' '    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)' >> /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' '    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")' >> /tmp/wf_scripts/make_icon0.py
+            printf '%s\n' 'pathlib.Path("work/multiboot/pkg-stage/sce_sys/icon0.png").write_bytes(make_png(512, 512))' >> /tmp/wf_scripts/make_icon0.py
             python3 /tmp/wf_scripts/make_icon0.py
           fi
 
@@ -411,66 +367,44 @@ EOF
             cp "repo/pic1.png" work/multiboot/pkg-stage/sce_sys/pic1.png
           fi
 
-          cat << 'EOF' > /tmp/wf_scripts/build_sfo_gp4.py
-import os
-import pathlib
-import struct
-
-stage = pathlib.Path("work/multiboot/pkg-stage")
-sfo_path = stage / "sce_sys/param.sfo"
-app_id_s = os.environ["APP_ID"]
-app_name_s = os.environ["APP_NAME"]
-app_ver_s = os.environ["APP_VER"]
-
-entries = [
-    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
-    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),
-    ("CATEGORY", 0x0204, 4, b"ac\x00\x00"),
-    ("TITLE", 0x0204, 128, app_name_s.encode("utf-8")[:127].ljust(128, b"\x00")),
-    ("TITLE_ID", 0x0204, 12, app_id_s.encode("utf-8")[:9].ljust(12, b"\x00")),
-    ("VERSION", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
-]
-entries.sort(key=lambda x: x[0])
-count = len(entries)
-key_table_off = 20 + count * 16
-key_blob, data_blob, index_blob = bytearray(), bytearray(), bytearray()
-for key, fmt, max_len, val in entries:
-    k_off = len(key_blob)
-    key_blob += key.encode("utf-8") + b"\x00"
-    d_off = len(data_blob)
-    data_blob += val[:max_len].ljust(max_len, b"\x00")
-    val_len = min(len(val.rstrip(b"\x00")) + 1 if fmt == 0x0204 else 4, max_len)
-    index_blob += struct.pack("<HHIII", k_off, fmt, val_len, max_len, d_off)
-while (key_table_off + len(key_blob)) % 4 != 0:
-    key_blob += b"\x00"
-data_table_off = key_table_off + len(key_blob)
-sfo = struct.pack("<IIIII", 0x46535000, 0x00000101, key_table_off, data_table_off, count) + index_blob + key_blob + data_blob
-sfo_path.write_bytes(sfo)
-
-files_xml = []
-for p in sorted(stage.rglob("*")):
-    if p.is_file():
-        rel = p.relative_to(stage).as_posix()
-        files_xml.append(f'    <file targ_path="{rel}" orig_path="pkg-stage/{rel}"/>')
-
-gp4 = f"""<?xml version="1.1" encoding="utf-8"?>
-<psproject fmt="gp4" version="1000">
-  <volume>
-    <volume_type>pkg_ps4_app</volume_type>
-    <volume_id>PS4VOLUME</volume_id>
-    <volume_ts>2026-01-01 00:00:00</volume_ts>
-    <package content_id="IV0000-{app_id_s}_00-LINUXLOADER00000" passcode="00000000000000000000000000000000"/>
-  </volume>
-  <files img_no="0">
-{chr(10).join(files_xml)}
-  </files>
-  <rootdir>
-    <dir targ_name="sce_sys"/>
-  </rootdir>
-</psproject>
-"""
-pathlib.Path("work/multiboot/project.gp4").write_text(gp4, encoding="utf-8")
-EOF
+          : > /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'import os, pathlib, struct' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'stage = pathlib.Path("work/multiboot/pkg-stage")' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'sfo_path = stage / "sce_sys/param.sfo"' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'app_id_s = os.environ["APP_ID"]' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'app_name_s = os.environ["APP_NAME"]' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'app_ver_s = os.environ["APP_VER"]' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'entries = [' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    ("CATEGORY", 0x0204, 4, b"ac\x00\x00"),' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    ("TITLE", 0x0204, 128, app_name_s.encode("utf-8")[:127].ljust(128, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    ("TITLE_ID", 0x0204, 12, app_id_s.encode("utf-8")[:9].ljust(12, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    ("VERSION", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' ']' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'entries.sort(key=lambda x: x[0])' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'count = len(entries)' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'key_table_off = 20 + count * 16' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'key_blob, data_blob, index_blob = bytearray(), bytearray(), bytearray()' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'for key, fmt, max_len, val in entries:' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    k_off = len(key_blob)' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    key_blob += key.encode("utf-8") + b"\x00"' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    d_off = len(data_blob)' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    data_blob += val[:max_len].ljust(max_len, b"\x00")' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    val_len = min(len(val.rstrip(b"\x00")) + 1 if fmt == 0x0204 else 4, max_len)' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    index_blob += struct.pack("<HHIII", k_off, fmt, val_len, max_len, d_off)' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'while (key_table_off + len(key_blob)) % 4 != 0:' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    key_blob += b"\x00"' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'data_table_off = key_table_off + len(key_blob)' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'sfo = struct.pack("<IIIII", 0x46535000, 0x00000101, key_table_off, data_table_off, count) + index_blob + key_blob + data_blob' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'sfo_path.write_bytes(sfo)' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'files_xml = []' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'for p in sorted(stage.rglob("*")):' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    if p.is_file():' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '        rel = p.relative_to(stage).as_posix()' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '        files_xml.append(f"    <file targ_path=\"{rel}\" orig_path=\"pkg-stage/{rel}\"/>")' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'gp4 = f"""<?xml version="1.1" encoding="utf-8"?>\n<psproject fmt="gp4" version="1000">\n  <volume>\n    <volume_type>pkg_ps4_app</volume_type>\n    <volume_id>PS4VOLUME</volume_id>\n    <volume_ts>2026-01-01 00:00:00</volume_ts>\n    <package content_id="IV0000-{app_id_s}_00-LINUXLOADER00000" passcode="00000000000000000000000000000000"/>\n  </volume>\n  <files img_no="0">\n{chr(10).join(files_xml)}\n  </files>\n  <rootdir>\n    <dir targ_name="sce_sys"/>\n  </rootdir>\n</psproject>\n"""' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'pathlib.Path("work/multiboot/project.gp4").write_text(gp4, encoding="utf-8")' >> /tmp/wf_scripts/build_sfo_gp4.py
           python3 /tmp/wf_scripts/build_sfo_gp4.py
 
           ls -lh work/multiboot/pkg-stage/sce_sys/
