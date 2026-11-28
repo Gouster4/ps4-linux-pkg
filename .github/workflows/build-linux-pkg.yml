@@ -383,7 +383,7 @@ jobs:
           printf '%s\n' 'entries = [' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' '    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' '    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("CATEGORY", 0x0204, 4, b"ac\x00\x00"),' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' '    ("CATEGORY", 0x0204, 4, b"gd\x00\x00"),' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' '    ("CONTENT_ID", 0x0204, 48, content_id_s.encode("utf-8")[:36].ljust(48, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' '    ("TITLE", 0x0204, 128, app_name_s.encode("utf-8")[:127].ljust(128, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' '    ("TITLE_ID", 0x0204, 12, app_id_s.encode("utf-8")[:9].ljust(12, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
@@ -418,7 +418,8 @@ jobs:
           ls -lh work/multiboot/pkg-stage/sce_sys/
           (
             cd work/multiboot
-            /usr/local/bin/pkgtool/PkgTool.Core pkg_build project.gp4 "dist/${APP_ID}-${TAG_NAME}.pkg"
+            /usr/local/bin/pkgtool/PkgTool.Core pkg_build project.gp4 dist
+            mv "dist/IV0000-${APP_ID}_00-LINUXLOADER00000.pkg" "dist/${APP_ID}-${TAG_NAME}.pkg"
           )
           ls -lh work/multiboot/dist/
 
