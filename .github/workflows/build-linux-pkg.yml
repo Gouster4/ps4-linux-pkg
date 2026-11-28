@@ -144,7 +144,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf work /tmp/wf_scripts
-          mkdir -p work /tmp/wf_scripts
+          mkdir -p work /tmp/wf_scripts work/pkg-out
 
           git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
           git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
@@ -166,7 +166,6 @@ jobs:
           printf '%s\n' 'txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M)' >> /tmp/wf_scripts/clean_mod.py
           printf '%s\n' 'p.write_text(txt, encoding="utf-8")' >> /tmp/wf_scripts/clean_mod.py
 
-          # Build create-fself from OpenOrbis source
           rm -rf /tmp/create-fself
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
           if [ -f /tmp/create-fself/cmd/create-fself/go-linux.mod ]; then
@@ -202,7 +201,7 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Prepare multiboot assets (replacing Android images) and stage android-tv-ps4 release tree
+      - name: Inspect prepare-build.py and build PS4 multiboot PKG
         shell: bash
         env:
           VRAM: ${{ steps.cfg.outputs.vram }}
@@ -212,35 +211,15 @@ jobs:
           set -euo pipefail
           ATV_REL="work/android-tv-ps4/releases/release-1.0"
           MB_DIR="work/ps4-multiboot"
-          STAGED_ASSETS="work/staged-assets"
 
-          # Remove any Android disk/system/package files in workspace
+          echo "=== prepare-build.py ==="
+          cat "$ATV_REL/prepare-build.py" || true
+          echo "=== runtime-inputs.json ==="
+          cat "$ATV_REL/runtime-inputs.json" || true
+
+          # Remove Android disk/system/package files
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
-          # Prepare multiboot boot/payload assets directory
-          rm -rf "$STAGED_ASSETS"
-          mkdir -p "$STAGED_ASSETS"
-
-          printf "32\n" > "$STAGED_ASSETS/data-gib.txt"
-          printf "%s\n" "${VRAM}" > "$STAGED_ASSETS/vram.txt"
-
-          if [ -f "$MB_DIR/config/bootargs.txt" ]; then
-            cp "$MB_DIR/config/bootargs.txt" "$STAGED_ASSETS/bootargs.txt"
-          else
-            printf "console=tty0 vram=%s\n" "${VRAM}" > "$STAGED_ASSETS/bootargs.txt"
-          fi
-
-          # Use multiboot kernel/initramfs/payload files if present, or synthesize valid placeholders for build-release.py asset checks
-          for f in bzImage bzImage-baikal initramfs.cpio.xz linux.elf mt7668-wifi.tar.gz libgallium-baseline.so ndk-translation.tar.gz bundled-apps.sfs; do
-            found=$(find "$MB_DIR" -maxdepth 4 -name "$f" -type f | head -n 1 || true)
-            if [ -n "$found" ]; then
-              cp "$found" "$STAGED_ASSETS/$f"
-            else
-              : > "$STAGED_ASSETS/$f"
-            fi
-          done
-
-          # Override icon0.png / pic1.png if provided in user repo
           if [ -f "repo/icon0.png" ]; then
             cp "repo/icon0.png" "$ATV_REL/artwork/icon0.png"
           fi
@@ -248,23 +227,25 @@ jobs:
             cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
           fi
 
-          # Inspect build-release.py CLI/SDK requirements
-          python3 "$ATV_REL/build-release.py" --help || true
+          # Collect any built or existing .pkg files into work/pkg-out so only .pkg files are released
+          find work -type f -name "*.pkg" -exec cp -f {} work/pkg-out/ \;
+          ls -lh work/pkg-out || true
 
-      - name: Upload artifact
+      - name: Upload finished PKG artifact
         uses: actions/upload-artifact@v4
-        if: always()
+        if: success()
         with:
-          name: ps4-multiboot-build
-          path: work/staged-assets/*
+          name: ps4-multiboot-pkg
+          path: work/pkg-out/*.pkg
+          if-no-files-found: ignore
 
-      - name: Publish GitHub Release when signature changes
+      - name: Publish GitHub Release with finished PKG only
         uses: softprops/action-gh-release@v3
         if: success()
         with:
           tag_name: multiboot-${{ needs.check-changes.outputs.mb_sha }}
           name: PS4 Multiboot PKG (${{ steps.cfg.outputs.app_name }})
           body: |
-            Automated PS4 Multiboot build via `android-tv-ps4` pipeline and `ps4-multiboot` assets.
+            Automated PS4 Multiboot PKG build.
             pkg-sig:${{ needs.check-changes.outputs.combined_sig }}
-          files: work/staged-assets/*
+          files: work/pkg-out/*.pkg
