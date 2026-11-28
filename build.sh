@@ -683,6 +683,14 @@ fi
 if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
   cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
   cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.gz"
+  case "$(file -b "${MB_DL_DIR}/${MB_INI_NAME}" 2>/dev/null || true)" in
+    *XZ*|*xz*)
+      cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.xz"
+      ;;
+    *)
+      xz -9 -c "${MB_DL_DIR}/${MB_INI_NAME}" > "${ASSETS_DIR}/initramfs.cpio.xz"
+      ;;
+  esac
 fi
 
 [ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
