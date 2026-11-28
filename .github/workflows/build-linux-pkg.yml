@@ -259,6 +259,7 @@ jobs:
               pass=$((pass + 1))
               local moved=0
               for sub in \
+                "${root}/PS4Toolchain" \
                 "${root}/OpenOrbis" \
                 "${root}/OpenOrbis-PS4-Toolchain" \
                 "${root}/openorbis" \
