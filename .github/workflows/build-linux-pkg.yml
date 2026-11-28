@@ -188,9 +188,19 @@ jobs:
           MAIN_FILE=$(grep -rn --include="*.go" -E 'func main\(' /tmp/create-fself | head -n 1 | cut -d: -f1 || true)
           test -n "$MAIN_FILE"
           GO_MAIN_DIR=$(dirname "$MAIN_FILE")
+          REL_PKG_PATH="${GO_MAIN_DIR#/tmp/create-fself}"
+          REL_PKG_PATH="${REL_PKG_PATH#/}"
           (
-            cd "$GO_MAIN_DIR"
-            GO111MODULE=off go build -o /usr/local/bin/create-fself .
+            cd /tmp/create-fself
+            if [ ! -f go.mod ]; then
+              go mod init github.com/OpenOrbis/create-fself
+            fi
+            go mod tidy || true
+            if [ -n "$REL_PKG_PATH" ]; then
+              go build -o /usr/local/bin/create-fself "./${REL_PKG_PATH}"
+            else
+              go build -o /usr/local/bin/create-fself .
+            fi
           )
           chmod +x /usr/local/bin/create-fself
           file /usr/local/bin/create-fself
