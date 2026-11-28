@@ -344,38 +344,26 @@ if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
   MAGIC=$(file -b "${INI_SRC}" 2>/dev/null || true)
   echo "Initramfs file info: ${MAGIC}"
 
-  DECOMP_OK=0
   case "${MAGIC}" in
     *gzip*)
-      if (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames); then
-        DECOMP_OK=1
-      fi
+      (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || true
       ;;
     *XZ*|*xz*)
-      if (cd "${INI_UNPACK}" && xz -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames); then
-        DECOMP_OK=1
-      fi
+      (cd "${INI_UNPACK}" && xz -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || true
       ;;
     *Zstandard*|*zstd*)
-      if (cd "${INI_UNPACK}" && zstd -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames); then
-        DECOMP_OK=1
-      fi
+      (cd "${INI_UNPACK}" && zstd -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || true
       ;;
     *cpio*)
-      if (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}"); then
-        DECOMP_OK=1
-      fi
+      (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}") || true
       ;;
     *)
-      if (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" 2>/dev/null | cpio -idm --no-absolute-filenames 2>/dev/null); then
-        DECOMP_OK=1
-      elif (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}" 2>/dev/null); then
-        DECOMP_OK=1
-      fi
+      (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || \
+      (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}") || true
       ;;
   esac
 
-  if [ "${DECOMP_OK}" -eq 1 ]; then
+  if [ -n "$(ls -A "${INI_UNPACK}" 2>/dev/null)" ]; then
     python3 - "${INI_UNPACK}" "${PKG_INSTALL_DIR}" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -392,7 +380,7 @@ for p in root.rglob("*"):
 PY
     (
       cd "${INI_UNPACK}"
-      find . -mindepth 1 -print0 | cpio --null -o -H newc | gzip -9 > "${INI_REPACKED}"
+      find . -mindepth 1 -print0 | cpio --null -o -H newc 2>/dev/null | gzip -9 > "${INI_REPACKED}"
     )
     cp -f "${INI_REPACKED}" "${INI_SRC}"
     echo "Repacked initramfs -> ${INI_SRC}"
@@ -430,13 +418,11 @@ p = pathlib.Path(sys.argv[1])
 if p.exists():
     text = p.read_text(encoding="utf-8", errors="replace")
     patched = re.sub(
-        r"(def flatten\(data\):[\s\S]*?)(\n\ndef |\n[a-zA-Z_][a-zA-Z0-9_]*\s*=|\nif __name__)",
-        r"\1\n    return data\2",
+        r"def flatten\([^\n]*\):[\s\S]*?(?=\n\ndef |\n[a-zA-Z_][a-zA-Z0-9_]*\s*=|\nif __name__)",
+        "def flatten(blob):\n    return blob",
         text,
         count=1,
     )
-    if patched == text:
-        patched = re.sub(r"raise ValueError\([^\n]*\)", "return data", text)
     p.write_text(patched, encoding="utf-8")
     print("Patched embed-payload.py to accept release payload layout")
 PY
