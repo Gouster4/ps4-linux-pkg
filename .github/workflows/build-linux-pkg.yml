@@ -408,7 +408,7 @@ jobs:
           printf '%s\n' '    if p.is_file():' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' '        rel = p.relative_to(stage).as_posix()' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' '        files_xml.append(f"    <file targ_path=\"{rel}\" orig_path=\"pkg-stage/{rel}\"/>")' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'gp4 = f"""<?xml version="1.1" encoding="utf-8"?>\n<psproject fmt="gp4" version="1000">\n  <volume>\n    <volume_type>pkg_ps4_app</volume_type>\n    <volume_id>PS4VOLUME</volume_id>\n    <volume_ts>2026-01-01 00:00:00</volume_ts>\n    <package content_id="IV0000-{app_id_s}_00-LINUXLOADER00000" passcode="00000000000000000000000000000000"/>\n  </volume>\n  <files img_no="0">\n{chr(10).join(files_xml)}\n  </files>\n  <rootdir>\n    <dir targ_name="sce_sys"/>\n  </rootdir>\n</psproject>\n"""' >> /tmp/wf_scripts/build_sfo_gp4.py
+          printf '%s\n' 'gp4 = f"""<?xml version="1.0" encoding="utf-8"?>\n<psproject fmt="gp4" version="1000">\n  <volume>\n    <volume_type>pkg_ps4_app</volume_type>\n    <volume_id>PS4VOLUME</volume_id>\n    <volume_ts>2026-01-01 00:00:00</volume_ts>\n    <package content_id="IV0000-{app_id_s}_00-LINUXLOADER00000" passcode="00000000000000000000000000000000"/>\n  </volume>\n  <files img_no="0">\n{chr(10).join(files_xml)}\n  </files>\n  <rootdir>\n    <dir targ_name="sce_sys"/>\n  </rootdir>\n</psproject>\n"""' >> /tmp/wf_scripts/build_sfo_gp4.py
           printf '%s\n' 'pathlib.Path("work/multiboot/project.gp4").write_text(gp4, encoding="utf-8")' >> /tmp/wf_scripts/build_sfo_gp4.py
           python3 /tmp/wf_scripts/build_sfo_gp4.py
 
