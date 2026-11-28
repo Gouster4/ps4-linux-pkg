@@ -1,4 +1,4 @@
-name: Build PS4 Linux Loader PKG
+name: Build and Release
 
 on:
   workflow_dispatch:
@@ -52,7 +52,6 @@ jobs:
           print(f'{int(m.group(1)):02d}.{int(m.group(2)):02d}' if m else '01.00')
           " "$TAG_NAME")
 
-          # Hash only used files in blue0x1/ps4-multiboot (payload/build files)
           MULTIBOOT_SHA=$(python3 - << 'EOF'
           import hashlib, pathlib
 
@@ -72,7 +71,6 @@ jobs:
           EOF
           )
 
-          # Hash only used non-image launcher/build files in odiecay/android-tv-ps4
           ANDROIDTV_SHA=$(python3 - << 'EOF'
           import hashlib, pathlib
 
@@ -92,7 +90,18 @@ jobs:
           EOF
           )
 
-          LOCAL_SHA=$(sha256sum repo/icon0.png repo/linux.ini | sha256sum | awk '{print $1}')
+          ICON_PATH="repo/icon0.png"
+          if [ ! -f "$ICON_PATH" ]; then
+            ICON_PATH=$(find repo -maxdepth 2 -name "*.png" | head -n 1 || true)
+          fi
+          if [ -n "$ICON_PATH" ] && [ -f "$ICON_PATH" ]; then
+            ICON_HASH=$(sha256sum "$ICON_PATH" | awk '{print $1}')
+          else
+            ICON_HASH="missing-icon"
+          fi
+          INI_HASH=$(sha256sum repo/linux.ini | awk '{print $1}')
+          LOCAL_SHA=$(printf "%s\n" "$ICON_HASH" "$INI_HASH" | sha256sum | awk '{print $1}')
+
           COMBINED_SIG="${TAG_NAME}:mb=${MULTIBOOT_SHA}:atv=${ANDROIDTV_SHA}:loc=${LOCAL_SHA}"
 
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
@@ -155,11 +164,22 @@ jobs:
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Install build tools and LibOrbisPkg
+      - name: Install build tools
         shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y git curl unzip python3 make gcc clang lld dotnet-sdk-8.0
+          sudo apt-get install -y git curl unzip python3 make gcc clang lld
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build LibOrbisPkg PkgTool.Core
+        shell: bash
+        run: |
+          set -euo pipefail
           git clone --depth 1 https://github.com/maxton/LibOrbisPkg.git /tmp/LibOrbisPkg
           dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained false -o /usr/local/bin/pkgtool
           chmod +x /usr/local/bin/pkgtool/PkgTool.Core
@@ -232,8 +252,28 @@ jobs:
 
           cp "$EBOOT_SRC" "$STAGE/eboot.bin"
           cp work/multiboot/out/linux.bin "$STAGE/payload.bin"
-          cp repo/icon0.png "$STAGE/sce_sys/icon0.png"
           printf "%s\n" "${VRAM}" > "$STAGE/vram.txt"
+
+          ICON_SRC="repo/icon0.png"
+          if [ ! -f "$ICON_SRC" ]; then
+            ICON_SRC=$(find repo -maxdepth 2 -name "*.png" | head -n 1 || true)
+          fi
+          if [ -n "$ICON_SRC" ] && [ -f "$ICON_SRC" ]; then
+            cp "$ICON_SRC" "$STAGE/sce_sys/icon0.png"
+          else
+            python3 - << 'EOF'
+            import struct, zlib, pathlib
+
+            def make_png(w, h):
+                def chunk(tag, data):
+                    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+                raw = b"".join(b"\x00" + b"\x20\x40\x80" * w for _ in range(h))
+                ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+                return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+            pathlib.Path("work/multiboot/pkg-stage/sce_sys/icon0.png").write_bytes(make_png(512, 512))
+            EOF
+          fi
 
           SFO_SRC=$(find work/multiboot/pkg-wrapper -name "param.sfo" | head -n 1 || true)
           if [ -n "$SFO_SRC" ]; then
