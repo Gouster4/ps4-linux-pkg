@@ -77,10 +77,40 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 [ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-# --- 3. Install host tools & ensure libssl is resolvable by .NET ---
+# --- 3. Install host tools, clang-18, and libssl compat ---
+ensure_clang_18() {
+  if command -v clang-18 >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update || true
+    if apt-cache show clang-18 >/dev/null 2>&1; then
+      sudo apt-get install -y clang-18 lld-18 || true
+    else
+      ALT_CLANG=$(apt-cache pkgnames 2>/dev/null | grep -E '^clang-[0-9]+$' | sort -V | tail -n 1 || true)
+      ALT_LLD=$(apt-cache pkgnames 2>/dev/null | grep -E '^lld-[0-9]+$' | sort -V | tail -n 1 || true)
+      [ -n "${ALT_CLANG}" ] && sudo apt-get install -y "${ALT_CLANG}" "${ALT_LLD:-}" || sudo apt-get install -y clang lld || true
+    fi
+  fi
+  if ! command -v clang-18 >/dev/null 2>&1; then
+    FOUND_CLANG=$(command -v clang || find /usr/bin -name "clang-*" -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)
+    if [ -n "${FOUND_CLANG}" ]; then
+      sudo ln -sf "${FOUND_CLANG}" /usr/local/bin/clang-18
+    fi
+  fi
+  if ! command -v ld.lld-18 >/dev/null 2>&1; then
+    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld-*" -type f -executable 2>/dev/null | sort -V | tail -n 1 || true)
+    if [ -n "${FOUND_LLD}" ]; then
+      sudo ln -sf "${FOUND_LLD}" /usr/local/bin/ld.lld-18
+    fi
+  fi
+}
+
 if command -v apt-get >/dev/null 2>&1; then
   NEED_APT=0
   command -v clang-18 >/dev/null 2>&1 || NEED_APT=1
+  command -v gcc >/dev/null 2>&1 || NEED_APT=1
+  command -v go >/dev/null 2>&1 || NEED_APT=1
   find /lib /usr/lib -name "libssl.so*" 2>/dev/null | grep -q . || NEED_APT=1
   if [ "${NEED_APT}" -eq 1 ]; then
     sudo apt-get update || true
@@ -90,15 +120,17 @@ if command -v apt-get >/dev/null 2>&1; then
         SSL_PKGS+=("$pkg")
       fi
     done
-    if ! command -v clang-18 >/dev/null 2>&1; then
-      sudo apt-get install -y \
-        git curl unzip xz-utils zstd cpio file libc6-dev "${SSL_PKGS[@]}" \
-        python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go || true
-    elif [ "${#SSL_PKGS[@]}" -gt 0 ]; then
-      sudo apt-get install -y "${SSL_PKGS[@]}" || true
+    BASE_PKGS=(git curl unzip xz-utils zstd cpio file libc6-dev python3 python3-pil make gcc g++ binutils golang-go "${SSL_PKGS[@]}")
+    if apt-cache show clang-18 >/dev/null 2>&1; then
+      BASE_PKGS+=(clang-18 lld-18)
+    else
+      BASE_PKGS+=(clang lld)
     fi
+    sudo apt-get install -y "${BASE_PKGS[@]}" || true
   fi
 fi
+
+ensure_clang_18
 
 SSL_REAL=$(find /lib /usr/lib -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
 CRY_REAL=$(find /lib /usr/lib -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
@@ -141,12 +173,8 @@ if [ -n "$(ls -A "${SSL_COMPAT_DIR}" 2>/dev/null)" ]; then
   export LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:/usr/local/lib:${LD_LIBRARY_PATH:-}"
 fi
 
-echo "SSL compat dir: ${SSL_COMPAT_DIR}"
-ls -la "${SSL_COMPAT_DIR}" 2>/dev/null || true
-ldconfig -p 2>/dev/null | grep -E "libssl|libcrypto" || true
-
-command -v clang-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
-command -v ld.lld-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+command -v clang-18 >/dev/null 2>&1 && sudo ln -sf "$(command -v clang-18)" /usr/local/bin/clang
+command -v ld.lld-18 >/dev/null 2>&1 && sudo ln -sf "$(command -v ld.lld-18)" /usr/local/bin/ld.lld
 
 sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
 sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
@@ -779,6 +807,8 @@ fi
 [ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
+
+ensure_clang_18
 
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
