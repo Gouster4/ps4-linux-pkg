@@ -79,14 +79,24 @@ git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a2
 
 # --- 3. Install host tools & ensure libssl is resolvable by .NET ---
 if command -v apt-get >/dev/null 2>&1; then
-  if ! command -v clang-18 >/dev/null 2>&1; then
-    sudo apt-get update
-    sudo apt-get install -y \
-      git curl unzip xz-utils zstd cpio file libc6-dev libssl3 libssl-dev \
-      python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
-  elif ! dpkg -s libssl3 >/dev/null 2>&1; then
-    sudo apt-get update
-    sudo apt-get install -y libssl3 libssl-dev || true
+  NEED_APT=0
+  command -v clang-18 >/dev/null 2>&1 || NEED_APT=1
+  find /lib /usr/lib -name "libssl.so*" 2>/dev/null | grep -q . || NEED_APT=1
+  if [ "${NEED_APT}" -eq 1 ]; then
+    sudo apt-get update || true
+    SSL_PKGS=()
+    for pkg in libssl3t64 libssl3 libssl1.1 libssl-dev; do
+      if apt-cache show "$pkg" >/dev/null 2>&1; then
+        SSL_PKGS+=("$pkg")
+      fi
+    done
+    if ! command -v clang-18 >/dev/null 2>&1; then
+      sudo apt-get install -y \
+        git curl unzip xz-utils zstd cpio file libc6-dev "${SSL_PKGS[@]}" \
+        python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go || true
+    elif [ "${#SSL_PKGS[@]}" -gt 0 ]; then
+      sudo apt-get install -y "${SSL_PKGS[@]}" || true
+    fi
   fi
 fi
 
@@ -95,6 +105,7 @@ CRY_REAL=$(find /lib /usr/lib -name "libcrypto.so*" \( -type f -o -type l \) 2>/
 
 if [ -z "${SSL_REAL}" ] && command -v curl >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
   for deb_url in \
+    "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.4_amd64.deb" \
     "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.13-0ubuntu3.4_amd64.deb" \
     "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.23_amd64.deb"
   do
@@ -107,27 +118,32 @@ if [ -z "${SSL_REAL}" ] && command -v curl >/dev/null 2>&1 && command -v dpkg-de
   done
 fi
 
+sudo mkdir -p /usr/local/lib
 if [ -n "${SSL_REAL}" ]; then
   SSL_RESOLVED=$(readlink -f "${SSL_REAL}")
-  ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/libssl.so"
-  ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/libssl.so.3"
-  ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/libssl.so.1.1"
+  for sname in libssl.so libssl.so.3 libssl.so.1.1; do
+    ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/${sname}"
+    sudo ln -sf "${SSL_RESOLVED}" "/usr/local/lib/${sname}"
+  done
 fi
 
 if [ -n "${CRY_REAL}" ]; then
   CRY_RESOLVED=$(readlink -f "${CRY_REAL}")
-  ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/libcrypto.so"
-  ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/libcrypto.so.3"
-  ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/libcrypto.so.1.1"
+  for cname in libcrypto.so libcrypto.so.3 libcrypto.so.1.1; do
+    ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/${cname}"
+    sudo ln -sf "${CRY_RESOLVED}" "/usr/local/lib/${cname}"
+  done
 fi
 
 if [ -n "$(ls -A "${SSL_COMPAT_DIR}" 2>/dev/null)" ]; then
   printf '%s\n' "${SSL_COMPAT_DIR}" | sudo tee /etc/ld.so.conf.d/pkgtool-ssl-compat.conf >/dev/null 2>&1 || true
   sudo ldconfig 2>/dev/null || true
-  export LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:${LD_LIBRARY_PATH:-}"
+  export LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:/usr/local/lib:${LD_LIBRARY_PATH:-}"
 fi
 
-echo "SSL compat dir: ${SSL_COMPAT_DIR} (libssl=${SSL_REAL:-none}, libcrypto=${CRY_REAL:-none})"
+echo "SSL compat dir: ${SSL_COMPAT_DIR}"
+ls -la "${SSL_COMPAT_DIR}" 2>/dev/null || true
+ldconfig -p 2>/dev/null | grep -E "libssl|libcrypto" || true
 
 command -v clang-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
 command -v ld.lld-18 >/dev/null 2>&1 && sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
@@ -845,7 +861,7 @@ if "embed-payload.py" in txt:
 PY
 fi
 
-LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:${LD_LIBRARY_PATH:-}" \
+LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:/usr/local/lib:${LD_LIBRARY_PATH:-}" \
 python3 "${ATV_REL}/build-release.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
   --template "${WORK_DIR}/prepared/template" \
