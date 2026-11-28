@@ -127,22 +127,70 @@ ensure_clang_18() {
   fi
 }
 
+ensure_libssl() {
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update || true
+    for pkg in libssl3t64 libssl3 libssl1.1 libssl-dev; do
+      if apt-cache show "$pkg" >/dev/null 2>&1; then
+        sudo apt-get install -y "$pkg" || true
+      fi
+    done
+  fi
+
+  local ssl_real cry_real
+  ssl_real=$(find /lib /usr/lib /usr/local/lib -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  cry_real=$(find /lib /usr/lib /usr/local/lib -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+
+  if [ -z "${ssl_real}" ] && command -v curl >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
+    for deb_url in \
+      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.4_amd64.deb" \
+      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.13-0ubuntu3.4_amd64.deb" \
+      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.23_amd64.deb"
+    do
+      if curl -fsSL "$deb_url" -o "${TMP_SCRIPTS}/ssl_fallback.deb" 2>/dev/null; then
+        dpkg-deb -x "${TMP_SCRIPTS}/ssl_fallback.deb" "${TMP_SCRIPTS}/ssl_deb_root" || true
+        ssl_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+        cry_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+        [ -n "${ssl_real}" ] && break
+      fi
+    done
+  fi
+
+  sudo mkdir -p /usr/local/lib
+  if [ -n "${ssl_real}" ]; then
+    local ssl_resolved sname
+    ssl_resolved=$(readlink -f "${ssl_real}")
+    for sname in libssl.so libssl.so.3 libssl.so.1.1; do
+      ln -sf "${ssl_resolved}" "${SSL_COMPAT_DIR}/${sname}"
+      sudo ln -sf "${ssl_resolved}" "/usr/local/lib/${sname}"
+    done
+  fi
+
+  if [ -n "${cry_real}" ]; then
+    local cry_resolved cname
+    cry_resolved=$(readlink -f "${cry_real}")
+    for cname in libcrypto.so libcrypto.so.3 libcrypto.so.1.1; do
+      ln -sf "${cry_resolved}" "${SSL_COMPAT_DIR}/${cname}"
+      sudo ln -sf "${cry_resolved}" "/usr/local/lib/${cname}"
+    done
+  fi
+
+  if [ -n "$(ls -A "${SSL_COMPAT_DIR}" 2>/dev/null)" ]; then
+    printf '%s\n' "${SSL_COMPAT_DIR}" | sudo tee /etc/ld.so.conf.d/pkgtool-ssl-compat.conf >/dev/null 2>&1 || true
+    sudo ldconfig 2>/dev/null || true
+    export LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:/usr/local/lib:${LD_LIBRARY_PATH:-}"
+  fi
+}
+
 if command -v apt-get >/dev/null 2>&1; then
   NEED_APT=0
   command -v clang-18 >/dev/null 2>&1 || NEED_APT=1
   command -v gcc >/dev/null 2>&1 || NEED_APT=1
   command -v go >/dev/null 2>&1 || NEED_APT=1
   python3 -c "from PIL import Image" >/dev/null 2>&1 || NEED_APT=1
-  find /lib /usr/lib -name "libssl.so*" 2>/dev/null | grep -q . || NEED_APT=1
   if [ "${NEED_APT}" -eq 1 ]; then
     sudo apt-get update || true
-    SSL_PKGS=()
-    for pkg in libssl3t64 libssl3 libssl1.1 libssl-dev; do
-      if apt-cache show "$pkg" >/dev/null 2>&1; then
-        SSL_PKGS+=("$pkg")
-      fi
-    done
-    BASE_PKGS=(git curl unzip xz-utils zstd cpio file libc6-dev python3 python3-pil make gcc g++ binutils golang-go "${SSL_PKGS[@]}")
+    BASE_PKGS=(git curl unzip xz-utils zstd cpio file libc6-dev python3 python3-pil make gcc g++ binutils golang-go)
     if apt-cache show clang-18 >/dev/null 2>&1; then
       BASE_PKGS+=(clang-18 lld-18)
     else
@@ -154,47 +202,7 @@ fi
 
 ensure_clang_18
 ensure_pil
-
-SSL_REAL=$(find /lib /usr/lib -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-CRY_REAL=$(find /lib /usr/lib -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-
-if [ -z "${SSL_REAL}" ] && command -v curl >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
-  for deb_url in \
-    "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.4_amd64.deb" \
-    "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.13-0ubuntu3.4_amd64.deb" \
-    "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.23_amd64.deb"
-  do
-    if curl -fsSL "$deb_url" -o "${TMP_SCRIPTS}/ssl_fallback.deb" 2>/dev/null; then
-      dpkg-deb -x "${TMP_SCRIPTS}/ssl_fallback.deb" "${TMP_SCRIPTS}/ssl_deb_root" || true
-      SSL_REAL=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-      CRY_REAL=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-      [ -n "${SSL_REAL}" ] && break
-    fi
-  done
-fi
-
-sudo mkdir -p /usr/local/lib
-if [ -n "${SSL_REAL}" ]; then
-  SSL_RESOLVED=$(readlink -f "${SSL_REAL}")
-  for sname in libssl.so libssl.so.3 libssl.so.1.1; do
-    ln -sf "${SSL_RESOLVED}" "${SSL_COMPAT_DIR}/${sname}"
-    sudo ln -sf "${SSL_RESOLVED}" "/usr/local/lib/${sname}"
-  done
-fi
-
-if [ -n "${CRY_REAL}" ]; then
-  CRY_RESOLVED=$(readlink -f "${CRY_REAL}")
-  for cname in libcrypto.so libcrypto.so.3 libcrypto.so.1.1; do
-    ln -sf "${CRY_RESOLVED}" "${SSL_COMPAT_DIR}/${cname}"
-    sudo ln -sf "${CRY_RESOLVED}" "/usr/local/lib/${cname}"
-  done
-fi
-
-if [ -n "$(ls -A "${SSL_COMPAT_DIR}" 2>/dev/null)" ]; then
-  printf '%s\n' "${SSL_COMPAT_DIR}" | sudo tee /etc/ld.so.conf.d/pkgtool-ssl-compat.conf >/dev/null 2>&1 || true
-  sudo ldconfig 2>/dev/null || true
-  export LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:/usr/local/lib:${LD_LIBRARY_PATH:-}"
-fi
+ensure_libssl
 
 command -v clang-18 >/dev/null 2>&1 && sudo ln -sf "$(command -v clang-18)" /usr/local/bin/clang
 command -v ld.lld-18 >/dev/null 2>&1 && sudo ln -sf "$(command -v ld.lld-18)" /usr/local/bin/ld.lld
@@ -833,6 +841,7 @@ fi
 
 ensure_clang_18
 ensure_pil
+ensure_libssl
 
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
