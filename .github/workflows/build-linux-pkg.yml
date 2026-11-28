@@ -248,7 +248,7 @@ jobs:
 
           GOLDHEN_HOST="127.0.0.1"
           GOLDHEN_PORT="9090"
-          LOADER_ARGS="--host ${GOLDHEN_HOST} --port ${GOLDHEN_PORT} --vram${VRAM}"
+          LOADER_ARGS="--host ${GOLDHEN_HOST} --port ${GOLDHEN_PORT} --vram ${VRAM}"
 
           (
             cd work/multiboot
@@ -372,15 +372,84 @@ jobs:
             cp "repo/pic1.png" work/multiboot/pkg-stage/sce_sys/pic1.png
           fi
 
-          : > /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'import os, pathlib, struct' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'stage = pathlib.Path("work/multiboot/pkg-stage")' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'sfo_path = stage / "sce_sys/param.sfo"' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'app_id_s = os.environ["APP_ID"]' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'app_name_s = os.environ["APP_NAME"]' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'app_ver_s = os.environ["APP_VER"]' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'content_id_s = f"IV0000-{app_id_s}_00-LINUXLOADER00000"' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'entries = [' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s
+          cat << 'GP4_B64_EOF' > /tmp/wf_scripts/build_sfo_gp4.py
+import os
+import pathlib
+import struct
+
+stage = pathlib.Path("work/multiboot/pkg-stage")
+sfo_path = stage / "sce_sys/param.sfo"
+app_id_s = os.environ["APP_ID"]
+app_name_s = os.environ["APP_NAME"]
+app_ver_s = os.environ["APP_VER"]
+content_id_s = f"IV0000-{app_id_s}_00-LINUXLOADER00000"
+
+entries = [
+    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
+    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),
+    ("CATEGORY", 0x0204, 4, b"ac\x00\x00"),
+    ("CONTENT_ID", 0x0204, 48, content_id_s.encode("utf-8")[:36].ljust(48, b"\x00")),
+    ("TITLE", 0x0204, 128, app_name_s.encode("utf-8")[:127].ljust(128, b"\x00")),
+    ("TITLE_ID", 0x0204, 12, app_id_s.encode("utf-8")[:9].ljust(12, b"\x00")),
+    ("VERSION", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
+]
+entries.sort(key=lambda x: x[0])
+count = len(entries)
+key_table_off = 20 + count * 16
+key_blob, data_blob, index_blob = bytearray(), bytearray(), bytearray()
+for key, fmt, max_len, val in entries:
+    k_off = len(key_blob)
+    key_blob += key.encode("utf-8") + b"\x00"
+    d_off = len(data_blob)
+    data_blob += val[:max_len].ljust(max_len, b"\x00")
+    val_len = min(len(val.rstrip(b"\x00")) + 1 if fmt == 0x0204 else 4, max_len)
+    index_blob += struct.pack("<HHIII", k_off, fmt, val_len, max_len, d_off)
+while (key_table_off + len(key_blob)) % 4 != 0:
+    key_blob += b"\x00"
+data_table_off = key_table_off + len(key_blob)
+sfo = struct.pack("<IIIII", 0x46535000, 0x00000101, key_table_off, data_table_off, count) + index_blob + key_blob + data_blob
+sfo_path.write_bytes(sfo)
+
+files_xml = []
+for p in sorted(stage.rglob("*")):
+    if p.is_file():
+        rel = p.relative_to(stage).as_posix()
+        files_xml.append(f'    <file targ_path="{rel}" orig_path="pkg-stage/{rel}"/>')
+
+gp4 = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<psproject fmt="gp4" version="1000">\n'
+    '  <volume>\n'
+    '    <volume_type>pkg_ps4_app</volume_type>\n'
+    '    <volume_id>PS4VOLUME</volume_id>\n'
+    '    <volume_ts>2026-01-01 00:00:00</volume_ts>\n'
+    f'    <package content_id="{content_id_s}" passcode="00000000000000000000000000000000"/>\n'
+    '  </volume>\n'
+    '  <files img_no="0">\n'
+    + "\n".join(files_xml)
+    + '\n  </files>\n'
+    '  <rootdir>\n'
+    '    <dir targ_name="sce_sys"/>\n'
+    '  </rootdir>\n'
+    '</psproject>\n'
+)
+pathlib.Path("work/multiboot/project.gp4").write_text(gp4, encoding="utf-8")
+GP4_B64_EOF
+          python3 /tmp/wf_scripts/build_sfo_gp4.py
+
+          ls -lh work/multiboot/pkg-stage/sce_sys/
+          (
+            cd work/multiboot
+            /usr/local/bin/pkgtool/PkgTool.Core pkg_build project.gp4 "dist/${APP_ID}-${TAG_NAME}.pkg"
+          )
+          ls -lh work/multiboot/dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-upstream.outputs.tag_name }}
+          name: PS4 Linux Loader (${{ needs.check-upstream.outputs.tag_name }})
+          body: |
+            Built inside `ps4-multiboot` workspace (`${{ needs.check-upstream.outputs.tag_name }}`) with `android-tv-ps4` launcher files, GoldHEN BinLoader (`127.0.0.1:9090`) arguments, and custom `icon0.png` / `pic1.png`.
+            pkg-sig:${{ needs.check-upstream.outputs.combined_sig }}
+          files: work/multiboot/dist/*.pkg
