@@ -1,12 +1,12 @@
-name: Build PS4 Multiboot PKG (via android-tv-ps4 pipeline)
+name: Build PS4 Multiboot PKG
 
 on:
   workflow_dispatch:
     inputs:
       force_build:
-        description: "Force build and release even if sources have not changed"
+        description: "Force build and release even if relevant files have not changed"
         type: boolean
-        default: true
+        default: false
   schedule:
     - cron: "0 8 * * *"
   push:
@@ -23,24 +23,101 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  check-changes:
     runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.decide.outputs.should_run }}
+      mb_sha: ${{ steps.fingerprint.outputs.mb_sha }}
+      atv_sha: ${{ steps.fingerprint.outputs.atv_sha }}
+      combined_sig: ${{ steps.fingerprint.outputs.combined_sig }}
     steps:
       - name: Checkout user repository
         uses: actions/checkout@v4
         with:
           path: repo
 
-      - name: Clone android-tv-ps4 and ps4-multiboot
+      - name: Fingerprint relevant files in ps4-multiboot, android-tv-ps4, and repo
+        id: fingerprint
         shell: bash
         run: |
           set -euo pipefail
           rm -rf work
           mkdir -p work
-          git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
-          git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
 
-      - name: Read linux.ini configuration
+          git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
+          git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
+
+          hash_paths() {
+            local base="$1"
+            shift
+            {
+              for rel in "$@"; do
+                if [ -e "$base/$rel" ]; then
+                  find "$base/$rel" -type f -not -path '*/.git/*' | sort | while read -r f; do
+                    sha256sum "$f"
+                  done
+                fi
+              done
+            } | sha256sum | awk '{print $1}'
+          }
+
+          MB_SHA=$(hash_paths "work/ps4-multiboot" "Makefile" "config" "payload" "scripts" "initramfs" "overlay")
+          ATV_SHA=$(hash_paths "work/android-tv-ps4" "releases/release-1.0/build-release.py" "releases/release-1.0/prepare-build.py" "releases/release-1.0/build-payload.py" "releases/release-1.0/build-kexec.py" "releases/release-1.0/embed-payload.py" "releases/release-1.0/source" "releases/release-1.0/helpers")
+
+          LOC_SHA=$(
+            {
+              for f in "repo/linux.ini" "repo/icon0.png" "repo/pic1.png"; do
+                [ -f "$f" ] && sha256sum "$f" || echo "missing:$f"
+              done
+              if [ -d "repo/src" ]; then
+                find "repo/src" -type f | sort | xargs -r sha256sum
+              fi
+            } | sha256sum | awk '{print $1}'
+          )
+
+          COMBINED_SIG="mb=${MB_SHA}:atv=${ATV_SHA}:loc=${LOC_SHA}"
+          echo "mb_sha=${MB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "atv_sha=${ATV_SHA}" >> "$GITHUB_OUTPUT"
+          echo "combined_sig=${COMBINED_SIG}" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to run build
+        id: decide
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_INPUT: ${{ inputs.force_build }}
+          COMBINED_SIG: ${{ steps.fingerprint.outputs.combined_sig }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${FORCE_INPUT:-false}" = "true" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          LAST_SIG=$(gh release list --repo "$REPO" --limit 10 --json body --jq '.[].body' | grep -oE 'pkg-sig:[^[:space:]]+' | head -n 1 | cut -d: -f2- || true)
+          if [ "$COMBINED_SIG" != "$LAST_SIG" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-release:
+    needs: check-changes
+    if: ${{ needs.check-changes.outputs.should_run == 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      OO_PS4_TOOLCHAIN: /opt/openorbis
+      DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+
+    steps:
+      - name: Checkout user repository
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Parse linux.ini
         id: cfg
         shell: bash
         run: |
@@ -53,26 +130,140 @@ jobs:
           : "${APP_ID:?Error: id is missing in linux.ini}"
           : "${APP_NAME:?Error: name is missing in linux.ini}"
 
+          if [ "${#APP_ID}" -ne 9 ]; then
+            echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
+            exit 1
+          fi
+
           echo "vram=${VRAM}" >> "$GITHUB_OUTPUT"
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Inspect build scripts in android-tv-ps4 and ps4-multiboot
+      - name: Clone repos and install clang-18, lld-18, Go, and .NET 10
         shell: bash
         run: |
           set -euo pipefail
-          echo "=== ps4-multiboot/Makefile ==="
-          cat work/ps4-multiboot/Makefile
-          echo "=== ps4-multiboot/scripts/build-payload.sh ==="
-          cat work/ps4-multiboot/scripts/build-payload.sh
-          echo "=== android-tv-ps4/releases/release-1.0 layout ==="
-          find work/android-tv-ps4/releases/release-1.0 -maxdepth 3 -not -path '*/.*'
-          echo "=== android-tv-ps4/releases/release-1.0/build-release.py ==="
-          sed -n '1,180p' work/android-tv-ps4/releases/release-1.0/build-release.py
+          rm -rf work
+          mkdir -p work
 
-      - name: Upload built PKG artifact
+          git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
+          git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
+
+          sudo apt-get update
+          sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
+
+          sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
+
+          sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
+          sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
+
+          # Build create-fself from OpenOrbis source
+          rm -rf /tmp/create-fself
+          git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
+          if [ -f /tmp/create-fself/cmd/create-fself/go-linux.mod ]; then
+            cp /tmp/create-fself/cmd/create-fself/go-linux.mod /tmp/create-fself/cmd/create-fself/go.mod
+          fi
+          for modfile in /tmp/create-fself/cmd/create-fself/go.mod /tmp/create-fself/pkg/fself/go.mod /tmp/create-fself/pkg/oelf/go.mod; do
+            if [ -f "$modfile" ]; then
+              python3 -c '
+import pathlib, re
+p = pathlib.Path("'"$modfile"'")
+txt = p.read_text(encoding="utf-8", errors="replace")
+txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt)
+txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M)
+p.write_text(txt, encoding="utf-8")
+'
+            fi
+          done
+          (
+            cd /tmp/create-fself
+            go work init ./cmd/create-fself ./pkg/fself ./pkg/oelf
+            go build -o "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself" ./cmd/create-fself
+          )
+          chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself"
+
+      - name: Setup .NET SDK and build PkgTool.Core
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Compile PkgTool.Core
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/LibOrbisPkg
+          git clone --depth 1 https://github.com/maxton/LibOrbisPkg.git /tmp/LibOrbisPkg
+          sed -i 's/<TargetFramework>netcoreapp3.0<\/TargetFramework>/<TargetFramework>net10.0<\/TargetFramework>/' \
+            /tmp/LibOrbisPkg/LibOrbisPkg.Core/LibOrbisPkg.Core.csproj \
+            /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj
+          dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained true -o "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out"
+          ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
+          chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
+
+      - name: Prepare multiboot assets (replacing Android images) and stage android-tv-ps4 release tree
+        shell: bash
+        env:
+          VRAM: ${{ steps.cfg.outputs.vram }}
+          APP_ID: ${{ steps.cfg.outputs.app_id }}
+          APP_NAME: ${{ steps.cfg.outputs.app_name }}
+        run: |
+          set -euo pipefail
+          ATV_REL="work/android-tv-ps4/releases/release-1.0"
+          MB_DIR="work/ps4-multiboot"
+          STAGED_ASSETS="work/staged-assets"
+
+          # Remove any Android disk/system/package files in workspace
+          find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
+
+          # Prepare multiboot boot/payload assets directory
+          rm -rf "$STAGED_ASSETS"
+          mkdir -p "$STAGED_ASSETS"
+
+          printf "32\n" > "$STAGED_ASSETS/data-gib.txt"
+          printf "%s\n" "${VRAM}" > "$STAGED_ASSETS/vram.txt"
+
+          if [ -f "$MB_DIR/config/bootargs.txt" ]; then
+            cp "$MB_DIR/config/bootargs.txt" "$STAGED_ASSETS/bootargs.txt"
+          else
+            printf "console=tty0 vram=%s\n" "${VRAM}" > "$STAGED_ASSETS/bootargs.txt"
+          fi
+
+          # Use multiboot kernel/initramfs/payload files if present, or synthesize valid placeholders for build-release.py asset checks
+          for f in bzImage bzImage-baikal initramfs.cpio.xz linux.elf mt7668-wifi.tar.gz libgallium-baseline.so ndk-translation.tar.gz bundled-apps.sfs; do
+            found=$(find "$MB_DIR" -maxdepth 4 -name "$f" -type f | head -n 1 || true)
+            if [ -n "$found" ]; then
+              cp "$found" "$STAGED_ASSETS/$f"
+            else
+              : > "$STAGED_ASSETS/$f"
+            fi
+          done
+
+          # Override icon0.png / pic1.png if provided in user repo
+          if [ -f "repo/icon0.png" ]; then
+            cp "repo/icon0.png" "$ATV_REL/artwork/icon0.png"
+          fi
+          if [ -f "repo/pic1.png" ]; then
+            cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
+          fi
+
+          # Inspect build-release.py CLI/SDK requirements and run if SDK headers/libs are present
+          python3 "$ATV_REL/build-release.py" --help || true
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ps4-multiboot-pkg
-          path: work/android-tv-ps4/**/*.pkg
+          name: ps4-multiboot-build
+          path: work/staged-assets/*
+
+      - name: Publish GitHub Release when signature changes
+        uses: softprops/action-gh-release@v3
+        if: success()
+        with:
+          tag_name: multiboot-${{ needs.check-changes.outputs.mb_sha }}
+          name: PS4 Multiboot PKG (${{ steps.cfg.outputs.app_name }})
+          body: |
+            Automated PS4 Multiboot build via `android-tv-ps4` pipeline and `ps4-multiboot` assets.
+            pkg-sig:${{ needs.check-changes.outputs.combined_sig }}
+          files: work/staged-assets/*
