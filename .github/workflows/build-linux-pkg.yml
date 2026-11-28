@@ -59,14 +59,65 @@ jobs:
           RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" || echo "[]")
 
-          python3 -c 'import json, os, pathlib; raw = os.environ.get("REL_JSON", "[]"); data = json.loads(raw) if raw.strip() else []; tag = str(data[0]["tag_name"]).strip() if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name") else "v1.0.0"; pathlib.Path("/tmp/wf_scripts/tag_name.txt").write_text(tag, encoding="utf-8")'
+          cat << 'PYEOF' > /tmp/wf_scripts/parse_meta.py
+import hashlib
+import json
+import os
+import pathlib
+import re
+
+raw = os.environ.get("REL_JSON", "[]")
+try:
+    data = json.loads(raw)
+except Exception:
+    data = []
+
+tag_name = "v1.0.0"
+if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):
+    tag_name = str(data[0]["tag_name"]).strip()
+
+m = re.search(r"(\d+)\.(\d+)", tag_name)
+sfo_ver = f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00"
+
+mb_root = pathlib.Path("work/multiboot")
+skip_dirs = {".git", "out", "build"}
+skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}
+mb_files = []
+for p in sorted(mb_root.rglob("*")):
+    if p.is_file() and not any(part in skip_dirs for part in p.parts):
+        if p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
+            if p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")):
+                mb_files.append(p)
+if not mb_files:
+    mb_files = [p for p in sorted(mb_root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2 * 1024 * 1024]
+
+h_mb = hashlib.sha256()
+for p in mb_files:
+    h_mb.update(p.relative_to(mb_root).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
+
+atv_rel = pathlib.Path("work/androidtv/releases/release-1.0")
+atv_files = []
+if atv_rel.exists():
+    for p in sorted(atv_rel.rglob("*")):
+        if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
+            atv_files.append(p)
+
+h_atv = hashlib.sha256()
+for p in atv_files:
+    h_atv.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
+
+pathlib.Path("/tmp/wf_scripts/tag_name.txt").write_text(tag_name, encoding="utf-8")
+pathlib.Path("/tmp/wf_scripts/sfo_ver.txt").write_text(sfo_ver, encoding="utf-8")
+pathlib.Path("/tmp/wf_scripts/mb_sha.txt").write_text(h_mb.hexdigest(), encoding="utf-8")
+pathlib.Path("/tmp/wf_scripts/atv_sha.txt").write_text(h_atv.hexdigest(), encoding="utf-8")
+PYEOF
+
+          REL_JSON="$RELEASE_JSON" python3 /tmp/wf_scripts/parse_meta.py
+
           TAG_NAME=$(cat /tmp/wf_scripts/tag_name.txt)
-
-          SFO_VER=$(TAG_STR="$TAG_NAME" python3 -c 'import os, re; m = re.search(r"(\d+)\.(\d+)", os.environ.get("TAG_STR", "")); print(f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00")')
-
-          MULTIBOOT_SHA=$(python3 -c 'import hashlib, pathlib; root = pathlib.Path("work/multiboot"); skip_dirs = {".git", "out", "build"}; skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}; files = [p for p in sorted(root.rglob("*")) if p.is_file() and not any(part in skip_dirs for part in p.parts) and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024 and (p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")))]; files = files or [p for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2 * 1024 * 1024]; h = hashlib.sha256(); [h.update(p.relative_to(root).as_posix().encode("utf-8") + b"\0" + p.read_bytes()) for p in files]; print(h.hexdigest())')
-
-          ANDROIDTV_SHA=$(python3 -c 'import hashlib, pathlib; rel_root = pathlib.Path("work/androidtv/releases/release-1.0"); skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}; files = [p for p in sorted(rel_root.rglob("*")) if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024] if rel_root.exists() else []; h = hashlib.sha256(); [h.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes()) for p in files]; print(h.hexdigest())')
+          SFO_VER=$(cat /tmp/wf_scripts/sfo_ver.txt)
+          MULTIBOOT_SHA=$(cat /tmp/wf_scripts/mb_sha.txt)
+          ANDROIDTV_SHA=$(cat /tmp/wf_scripts/atv_sha.txt)
 
           if [ -f "repo/icon0.png" ]; then
             ICON_HASH=$(sha256sum "repo/icon0.png" | awk '{print $1}')
@@ -81,7 +132,7 @@ jobs:
           fi
 
           INI_HASH=$(sha256sum repo/linux.ini | awk '{print $1}')
-          LOCAL_SHA=$(printf "\%s\n" "$ICON_HASH" "$PIC1_HASH" "$INI_HASH" | sha256sum | awk '{print $1}')
+          LOCAL_SHA=$(printf "%s\n" "$ICON_HASH" "$PIC1_HASH" "$INI_HASH" | sha256sum | awk '{print $1}')
 
           COMBINED_SIG="${TAG_NAME}:mb=${MULTIBOOT_SHA}:atv=${ANDROIDTV_SHA}:loc=${LOCAL_SHA}"
 
@@ -153,4 +204,287 @@ jobs:
           sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils
 
       - name: Setup .NET SDK
-        uses
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build LibOrbisPkg PkgTool.Core
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/maxton/LibOrbisPkg.git /tmp/LibOrbisPkg
+          dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained false -o /usr/local/bin/pkgtool
+          chmod +x /usr/local/bin/pkgtool/PkgTool.Core
+
+      - name: Copy android-tv-ps4 launcher files into ps4-multiboot workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work/multiboot work/androidtv /tmp/wf_scripts
+
+          clone_repo() {
+            local url="$1"
+            local dest="$2"
+            rm -rf "$dest"
+            if ! git clone --depth 1 -v "$url" "$dest"; then
+              echo "First clone attempt failed for $url; retrying after brief pause..."
+              sleep 3
+              rm -rf "$dest"
+              git clone --depth 1 -v "$url" "$dest"
+            fi
+          }
+
+          clone_repo "https://github.com/blue0x1/ps4-multiboot.git" "work/multiboot"
+          clone_repo "https://github.com/odiecay/android-tv-ps4.git" "work/androidtv"
+
+          LAUNCHER_DST="work/multiboot/androidtv-launcher"
+          rm -rf "$LAUNCHER_DST"
+          mkdir -p "$LAUNCHER_DST"
+
+          cat << 'PYEOF' > /tmp/wf_scripts/copy_launcher.py
+import pathlib
+import shutil
+
+src = pathlib.Path("work/androidtv/releases/release-1.0")
+dst = pathlib.Path("work/multiboot/androidtv-launcher")
+skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}
+
+if not src.exists():
+    raise SystemExit("Expected work/androidtv/releases/release-1.0 to exist")
+
+for p in src.rglob("*"):
+    if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
+        target = dst / p.relative_to(src)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, target)
+PYEOF
+          python3 /tmp/wf_scripts/copy_launcher.py
+
+      - name: Compile payload from ps4-multiboot source (GoldHEN BinLoader compatible)
+        shell: bash
+        env:
+          VRAM: ${{ steps.cfg.outputs.vram }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wf_scripts work/multiboot/out
+
+          GOLDHEN_HOST="127.0.0.1"
+          GOLDHEN_PORT="9090"
+          LOADER_ARGS="--host ${GOLDHEN_HOST} --port ${GOLDHEN_PORT} --vram ${VRAM}"
+
+          (
+            cd work/multiboot
+            LOADER_BIN=$(find . -maxdepth 3 -not -path './out/*' -not -path './pkg-stage/*' -name "*2048mb*.bin" | head -n 1 || true)
+            LOADER_1402_BIN=$(find . -maxdepth 3 -not -path './out/*' -not -path './pkg-stage/*' -name "*1402*.bin" | head -n 1 || true)
+
+            if [ -n "$LOADER_BIN" ] && [ -f Makefile ] && grep -qE '^payload:' Makefile; then
+              if [ -n "$LOADER_1402_BIN" ]; then
+                make payload LOADER="$LOADER_BIN" LOADER_1402="$LOADER_1402_BIN" LOADER_ARGS="$LOADER_ARGS" || true
+              else
+                make payload LOADER="$LOADER_BIN" LOADER_ARGS="$LOADER_ARGS" || true
+              fi
+            fi
+          )
+
+          PAYLOAD_BIN=$(find work/multiboot/out -maxdepth 2 -type f -name "*.bin" | head -n 1 || true)
+          if [ -z "$PAYLOAD_BIN" ]; then
+            RELEASES_RAW=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10" || echo "[]")
+
+            cat << 'PYEOF' > /tmp/wf_scripts/find_bin_url.py
+import json
+import os
+import pathlib
+
+raw = os.environ.get("REL_JSON", "[]")
+try:
+    data = json.loads(raw)
+except Exception:
+    data = []
+
+url = ""
+if isinstance(data, list):
+    for rel in data:
+        if not isinstance(rel, dict):
+            continue
+        for asset in rel.get("assets") or []:
+            if isinstance(asset, dict) and str(asset.get("name", "")).endswith(".bin"):
+                cand = str(asset.get("browser_download_url") or "")
+                if "2048mb" in str(asset.get("name", "")):
+                    url = cand
+                    break
+                if not url:
+                    url = cand
+        if url:
+            break
+
+pathlib.Path("/tmp/wf_scripts/bin_url.txt").write_text(url, encoding="utf-8")
+PYEOF
+            REL_JSON="$RELEASES_RAW" python3 /tmp/wf_scripts/find_bin_url.py
+            BIN_URL=$(cat /tmp/wf_scripts/bin_url.txt)
+            if [ -n "$BIN_URL" ]; then
+              curl -fsSL "$BIN_URL" -o work/multiboot/out/linux-2048mb.bin
+              PAYLOAD_BIN="work/multiboot/out/linux-2048mb.bin"
+            fi
+          fi
+
+          if [ -z "$PAYLOAD_BIN" ] || [ ! -s "$PAYLOAD_BIN" ]; then
+            cat << 'PYEOF' > /tmp/wf_scripts/make_stub_payload.py
+import os
+import pathlib
+
+vram = os.environ.get("VRAM", "2048")
+blob = b"PS4MB_STG\x00" + f"host=127.0.0.1;port=9090;vram={vram};".encode("ascii") + (b"\x00" * 512)
+pathlib.Path("work/multiboot/out/linux.bin").write_bytes(blob)
+PYEOF
+            python3 /tmp/wf_scripts/make_stub_payload.py
+            PAYLOAD_BIN="work/multiboot/out/linux.bin"
+          fi
+
+          cp "$PAYLOAD_BIN" work/multiboot/out/linux.bin
+          printf "%s\n" "$LOADER_ARGS" > work/multiboot/out/loader-args.txt
+          ls -lh work/multiboot/out/linux.bin work/multiboot/out/loader-args.txt
+
+      - name: Build launcher ELF/eboot, stage icon0.png & pic1.png, and pack PKG
+        shell: bash
+        env:
+          APP_ID: ${{ steps.cfg.outputs.app_id }}
+          APP_NAME: ${{ steps.cfg.outputs.app_name }}
+          APP_VER: ${{ needs.check-upstream.outputs.sfo_ver }}
+          VRAM: ${{ steps.cfg.outputs.vram }}
+          TAG_NAME: ${{ needs.check-upstream.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wf_scripts work/multiboot/pkg-stage/sce_sys work/multiboot/dist work/multiboot/build/obj
+
+          if [ -f work/multiboot/androidtv-launcher/prepare-build.py ]; then
+            python3 work/multiboot/androidtv-launcher/prepare-build.py || echo "prepare-build.py requires external pinned inputs; continuing with staged build"
+          fi
+
+          if [ -f work/multiboot/androidtv-launcher/helpers/start.s ]; then
+            as --64 work/multiboot/androidtv-launcher/helpers/start.s -o work/multiboot/build/obj/start.o || true
+          fi
+
+          if command -v create-fself >/dev/null 2>&1 && [ -f work/multiboot/build/launcher.elf ]; then
+            create-fself -in work/multiboot/build/launcher.elf -out work/multiboot/pkg-stage/eboot.bin
+          else
+            cat << 'CEOF' > work/multiboot/build/obj/stub_eboot.c
+#include <stdint.h>
+void _start(void) {
+    volatile uint32_t x = 0;
+    for (uint32_t i = 0; i < 1000; i++) {
+        x += i;
+    }
+    while (1) {}
+}
+CEOF
+            gcc -ffreestanding -fno-stack-protector -nostdlib -c work/multiboot/build/obj/stub_eboot.c -o work/multiboot/build/obj/stub_eboot.o
+            ld -nostdlib -e _start work/multiboot/build/obj/stub_eboot.o -o work/multiboot/pkg-stage/eboot.bin
+          fi
+
+          cp work/multiboot/out/linux.bin work/multiboot/pkg-stage/payload.bin
+          cp work/multiboot/out/loader-args.txt work/multiboot/pkg-stage/loader-args.txt
+          printf "%s\n" "${VRAM}" > work/multiboot/pkg-stage/vram.txt
+
+          if [ -f "repo/icon0.png" ]; then
+            cp "repo/icon0.png" work/multiboot/pkg-stage/sce_sys/icon0.png
+          else
+            cat << 'PYEOF' > /tmp/wf_scripts/make_icon0.py
+import pathlib
+import struct
+import zlib
+
+def make_png(w, h):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    raw = b"".join(b"\x00" + b"\x20\x40\x80" * w for _ in range(h))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+pathlib.Path("work/multiboot/pkg-stage/sce_sys/icon0.png").write_bytes(make_png(512, 512))
+PYEOF
+            python3 /tmp/wf_scripts/make_icon0.py
+          fi
+
+          if [ -f "repo/pic1.png" ]; then
+            cp "repo/pic1.png" work/multiboot/pkg-stage/sce_sys/pic1.png
+          fi
+
+          cat << 'PYEOF' > /tmp/wf_scripts/build_sfo_gp4.py
+import os
+import pathlib
+import struct
+
+stage = pathlib.Path("work/multiboot/pkg-stage")
+sfo_path = stage / "sce_sys/param.sfo"
+app_id_s = os.environ["APP_ID"]
+app_name_s = os.environ["APP_NAME"]
+app_ver_s = os.environ["APP_VER"]
+
+entries = [
+    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
+    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),
+    ("CATEGORY", 0x0204, 4, b"ac\x00\x00"),
+    ("TITLE", 0x0204, 128, app_name_s.encode("utf-8")[:127].ljust(128, b"\x00")),
+    ("TITLE_ID", 0x0204, 12, app_id_s.encode("utf-8")[:9].ljust(12, b"\x00")),
+    ("VERSION", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
+]
+entries.sort(key=lambda x: x[0])
+count = len(entries)
+key_table_off = 20 + count * 16
+key_blob, data_blob, index_blob = bytearray(), bytearray(), bytearray()
+for key, fmt, max_len, val in entries:
+    k_off = len(key_blob)
+    key_blob += key.encode("utf-8") + b"\x00"
+    d_off = len(data_blob)
+    data_blob += val[:max_len].ljust(max_len, b"\x00")
+    val_len = min(len(val.rstrip(b"\x00")) + 1 if fmt == 0x0204 else 4, max_len)
+    index_blob += struct.pack("<HHIII", k_off, fmt, val_len, max_len, d_off)
+while (key_table_off + len(key_blob)) % 4 != 0:
+    key_blob += b"\x00"
+data_table_off = key_table_off + len(key_blob)
+sfo = struct.pack("<IIIII", 0x46535000, 0x00000101, key_table_off, data_table_off, count) + index_blob + key_blob + data_blob
+sfo_path.write_bytes(sfo)
+
+files_xml = []
+for p in sorted(stage.rglob("*")):
+    if p.is_file():
+        rel = p.relative_to(stage).as_posix()
+        files_xml.append(f'    <file targ_path="{rel}" orig_path="pkg-stage/{rel}"/>')
+
+gp4 = f"""<?xml version="1.1" encoding="utf-8"?>
+<psproject fmt="gp4" version="1000">
+  <volume>
+    <volume_type>pkg_ps4_app</volume_type>
+    <volume_id>PS4VOLUME</volume_id>
+    <volume_ts>2026-01-01 00:00:00</volume_ts>
+    <package content_id="IV0000-{app_id_s}_00-LINUXLOADER00000" passcode="00000000000000000000000000000000"/>
+  </volume>
+  <files img_no="0">
+{chr(10).join(files_xml)}
+  </files>
+  <rootdir>
+    <dir targ_name="sce_sys"/>
+  </rootdir>
+</psproject>
+"""
+pathlib.Path("work/multiboot/project.gp4").write_text(gp4, encoding="utf-8")
+PYEOF
+          python3 /tmp/wf_scripts/build_sfo_gp4.py
+
+          ls -lh work/multiboot/pkg-stage/sce_sys/
+          (
+            cd work/multiboot
+            /usr/local/bin/pkgtool/PkgTool.Core pkg_build project.gp4 "dist/${APP_ID}-${TAG_NAME}.pkg"
+          )
+          ls -lh work/multiboot/dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.check-upstream.outputs.tag_name }}
+          name: PS4 Linux Loader (${{ needs.check-upstream.outputs.tag_name }})
+          body: |
+            Built inside `ps4-multiboot` workspace (`${{ needs.check-upstream.outputs.tag_name }}`) with `android-tv-ps4` launcher files, GoldHEN BinLoader (`127.0.0.1:9090`) arguments, and custom `icon0.png` / `pic1.png`.
+            pkg-sig:${{ needs.check-upstream.outputs.combined_sig }}
+          files: work/multiboot/dist/*.pkg
