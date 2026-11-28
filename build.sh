@@ -6,6 +6,8 @@ WORK_DIR="${WORK_DIR:-${PWD}/work}"
 OO_PS4_TOOLCHAIN="${OO_PS4_TOOLCHAIN:-/opt/openorbis}"
 SDK_URL="${SDK_URL:-}"
 GH_TOKEN="${GH_TOKEN:-}"
+LOADER="${LOADER:-}"
+LOADER_1402="${LOADER_1402:-}"
 MB_DIR="${WORK_DIR}/ps4-multiboot"
 ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
 ASSETS_DIR="${WORK_DIR}/multiboot-assets"
@@ -68,11 +70,11 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 [ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-# --- 3. Install lightweight host build tools ---
+# --- 3. Install host tools ---
 if command -v apt-get >/dev/null 2>&1 && ! command -v clang-18 >/dev/null 2>&1; then
   sudo apt-get update
   sudo apt-get install -y \
-    git curl unzip xz-utils libc6-dev python3 python3-pil \
+    git curl unzip xz-utils cpio libc6-dev python3 python3-pil \
     make gcc g++ clang-18 lld-18 binutils golang-go
 fi
 
@@ -255,8 +257,54 @@ flatten_sdk_wrappers
 unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
 flatten_sdk_wrappers
 
+# --- 4b. Fetch loader .bin from blue0x1/ps4-multiboot releases if not provided ---
+if [ -z "${LOADER}" ]; then
+  AUTH_HDR=()
+  [ -n "${GH_TOKEN}" ] && AUTH_HDR=(-H "Authorization: Bearer ${GH_TOKEN}")
+  curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
+    "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=20" \
+    -o "${TMP_SCRIPTS}/mb_releases.json"
+
+  eval "$(python3 - "${TMP_SCRIPTS}/mb_releases.json" "${VRAM}" <<'PY'
+import json, pathlib, shlex, sys
+rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+rels = rels if isinstance(rels, list) else []
+vram = sys.argv[2]
+base_u = base_n = ""
+v1402_u = v1402_n = ""
+for r in rels:
+    for a in (r.get("assets") or []):
+        name = a.get("name", "")
+        url = a.get("browser_download_url", "")
+        if not name.endswith(".bin") or not url:
+            continue
+        if "14.02" in name or "1402" in name:
+            if not v1402_u:
+                v1402_u, v1402_n = url, name
+        elif f"-{vram}mb" in name or "2048mb" in name or name.startswith("linux-"):
+            if not base_u:
+                base_u, base_n = url, name
+print(f"MB_LDR_NAME={shlex.quote(base_n)}")
+print(f"MB_LDR_URL={shlex.quote(base_u)}")
+print(f"MB_1402_NAME={shlex.quote(v1402_n)}")
+print(f"MB_1402_URL={shlex.quote(v1402_u)}")
+PY
+)"
+
+  if [ -n "${MB_LDR_URL:-}" ]; then
+    echo "Downloading base loader from multiboot release: ${MB_LDR_NAME}"
+    curl -fSL "${MB_LDR_URL}" -o "${TMP_SCRIPTS}/${MB_LDR_NAME}"
+    LOADER="${TMP_SCRIPTS}/${MB_LDR_NAME}"
+  fi
+  if [ -z "${LOADER_1402}" ] && [ -n "${MB_1402_URL:-}" ]; then
+    echo "Downloading 14.02 loader from multiboot release: ${MB_1402_NAME}"
+    curl -fSL "${MB_1402_URL}" -o "${TMP_SCRIPTS}/${MB_1402_NAME}"
+    LOADER_1402="${TMP_SCRIPTS}/${MB_1402_NAME}"
+  fi
+fi
+
 # --- 5. Apply user tweaks & rewrite paths to installed PKG directory ---
-for sub in initramfs overlay payload config scripts src; do
+for sub in initramfs overlay payload config scripts src assets tools; do
   if [ -d "${REPO_DIR}/${sub}" ]; then
     merge_tree "${REPO_DIR}/${sub}" "${MB_DIR}/${sub}"
   fi
@@ -284,12 +332,20 @@ for p in root.rglob("*"):
             pass
 PY
 
-# --- 6. Compile loader payload only (do NOT rebuild full kernel) ---
-if [ -d "${MB_DIR}/payload" ] && [ -f "${MB_DIR}/payload/Makefile" ]; then
-  make -C "${MB_DIR}/payload" -j"$(nproc)"
-elif [ -f "${MB_DIR}/Makefile" ]; then
-  make -C "${MB_DIR}" payload -j"$(nproc)" || true
+# --- 6. Build initramfs and wrapped payload into ${MB_DIR}/out ---
+make -C "${MB_DIR}" initramfs -j"$(nproc)"
+
+if [ -z "${LOADER}" ] || [ ! -f "${LOADER}" ]; then
+  echo "Error: Could not resolve base LOADER .bin from releases or environment."
+  exit 1
 fi
+
+MAKE_ARGS=("LOADER=${LOADER}" "PS4SDK=${WORK_DIR}/ps4-payload-sdk")
+if [ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ]; then
+  MAKE_ARGS+=("LOADER_1402=${LOADER_1402}")
+fi
+
+make -C "${MB_DIR}" payload "${MAKE_ARGS[@]}" -j"$(nproc)"
 
 # --- 7. Prepare android-tv-ps4 build-release.py and stubs ---
 python3 - "${ATV_REL}/build-release.py" <<'PY'
@@ -316,7 +372,7 @@ find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 8. Grab existing initramfs / kernel / config / payload ELF into assets ---
+# --- 8. Stage built initramfs, wrapped payload, and boot config into assets ---
 rm -rf "${ASSETS_DIR}"
 mkdir -p "${ASSETS_DIR}"
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
@@ -328,14 +384,19 @@ else
   printf "console=tty0 vram=%s\n" "${VRAM}" > "${ASSETS_DIR}/bootargs.txt"
 fi
 
-# Copy existing initramfs, kernel image, and config/overlay files from multiboot + repo tweaks
-find "${MB_DIR}" -type f \( -name "initramfs*.cpio*" -o -name "initramfs.img" -o -name "bzImage*" -o -name "vmlinuz*" -o -name "*.dtb" \) \
+[ -f "${MB_DIR}/out/initramfs.cpio.gz" ] && cp -f "${MB_DIR}/out/initramfs.cpio.gz" "${ASSETS_DIR}/"
+find "${MB_DIR}" -type f \( -name "bzImage*" -o -name "vmlinuz*" -o -name "*.dtb" \) \
   -not -path '*/.git/*' -exec cp -f {} "${ASSETS_DIR}/" \;
 merge_tree "${MB_DIR}/config" "${ASSETS_DIR}/config"
 
-# Locate compiled loader payload ELF (from payload build or prepare-build)
-PAYLOAD_ELF=$(find "${MB_DIR}/payload" -type f -name "*.elf" 2>/dev/null | head -n 1 || true)
-[ -n "${PAYLOAD_ELF}" ] || PAYLOAD_ELF=$(find "${MB_DIR}" -maxdepth 3 -type f -name "*.elf" | grep -v '/\.' | head -n 1 || true)
+BUILT_LOADER=$(find "${MB_DIR}/out" -maxdepth 1 -type f -name "linux-*.bin" | head -n 1 || true)
+if [ -z "${BUILT_LOADER}" ]; then
+  echo "Error: make payload did not produce ${MB_DIR}/out/linux-*.bin"
+  exit 1
+fi
+echo "Staged wrapped payload: ${BUILT_LOADER}"
+cp -f "${BUILT_LOADER}" "${ASSETS_DIR}/"
+cp -f "${BUILT_LOADER}" "${ASSETS_DIR}/linux.elf"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
@@ -345,17 +406,6 @@ python3 "${ATV_REL}/prepare-build.py" \
   --libjbc "${WORK_DIR}/libjbc" \
   --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
   --output "${WORK_DIR}/prepared"
-
-if [ -z "${PAYLOAD_ELF}" ]; then
-  PAYLOAD_ELF=$(find "${WORK_DIR}/prepared" -type f -name "*.elf" | head -n 1 || true)
-fi
-
-if [ -z "${PAYLOAD_ELF}" ]; then
-  echo "Error: No compiled loader payload .elf found."
-  exit 1
-fi
-echo "Using loader payload ELF: ${PAYLOAD_ELF}"
-cp -f "${PAYLOAD_ELF}" "${ASSETS_DIR}/linux.elf"
 
 # --- 9. Build final PS4 PKG ---
 python3 "${ATV_REL}/build-release.py" \
