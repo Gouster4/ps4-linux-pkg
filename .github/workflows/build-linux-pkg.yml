@@ -185,20 +185,21 @@ jobs:
 
           rm -f /usr/local/bin/create-fself
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
-          find /tmp/create-fself -maxdepth 4 -ls
-          MAIN_FILE=$(grep -rn --include="*.go" -E 'func main\(' /tmp/create-fself | head -n 1 | cut -d: -f1 || true)
-          test -n "$MAIN_FILE"
-          GO_MAIN_DIR=$(dirname "$MAIN_FILE")
+
+          if [ -f /tmp/create-fself/cmd/create-fself/go-linux.mod ]; then
+            cp /tmp/create-fself/cmd/create-fself/go-linux.mod /tmp/create-fself/cmd/create-fself/go.mod
+          fi
+
+          for modfile in /tmp/create-fself/cmd/create-fself/go.mod /tmp/create-fself/pkg/fself/go.mod /tmp/create-fself/pkg/oelf/go.mod; do
+            if [ -f "$modfile" ]; then
+              python3 -c 'import pathlib, re; p = pathlib.Path("'"$modfile"'"); txt = p.read_text(encoding="utf-8", errors="replace"); txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt); txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M); p.write_text(txt, encoding="utf-8")'
+            fi
+          done
+
           (
             cd /tmp/create-fself
-            if [ ! -f go.mod ]; then
-              go mod init github.com/OpenOrbis/create-fself
-            fi
-            go mod tidy || true
-          )
-          (
-            cd "$GO_MAIN_DIR"
-            go build -o /usr/local/bin/create-fself .
+            go work init ./cmd/create-fself ./pkg/fself ./pkg/oelf
+            go build -o /usr/local/bin/create-fself ./cmd/create-fself
           )
           chmod +x /usr/local/bin/create-fself
           file /usr/local/bin/create-fself
