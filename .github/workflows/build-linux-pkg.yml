@@ -20,6 +20,12 @@ on:
       - "icon0.png"
       - "pic1.png"
       - "linux.ini"
+      - "*.inf"
+      - "initramfs/**"
+      - "overlay/**"
+      - "payload/**"
+      - "config/**"
+      - "scripts/**"
       - "src/**"
       - ".github/workflows/build-linux-pkg.yml"
 
@@ -73,12 +79,14 @@ jobs:
 
           LOC_SHA=$(
             {
-              for f in "repo/linux.ini" "repo/icon0.png" "repo/pic1.png"; do
+              for f in repo/linux.ini repo/*.inf repo/icon0.png repo/pic1.png; do
                 [ -f "$f" ] && sha256sum "$f" || echo "missing:$f"
               done
-              if [ -d "repo/src" ]; then
-                find "repo/src" -type f | sort | xargs -r sha256sum
-              fi
+              for d in repo/initramfs repo/overlay repo/payload repo/config repo/scripts repo/src; do
+                if [ -d "$d" ]; then
+                  find "$d" -type f | sort | xargs -r sha256sum
+                fi
+              done
             } | sha256sum | awk '{print $1}'
           )
 
@@ -125,18 +133,44 @@ jobs:
         with:
           path: repo
 
-      - name: Parse linux.ini
+      - name: Parse config (linux.ini / .inf)
         id: cfg
         shell: bash
         run: |
           set -euo pipefail
-          VRAM=$(awk -F= '/^[[:space:]]*vram[[:space:]]*=/{print $2}' repo/linux.ini | tr -d '\r' | xargs)
-          APP_ID=$(awk -F= '/^[[:space:]]*id[[:space:]]*=/{print $2}' repo/linux.ini | tr -d '\r' | xargs)
-          APP_NAME=$(awk -F= '/^[[:space:]]*name[[:space:]]*=/{print $2}' repo/linux.ini | tr -d '\r' | xargs)
+          CFG_FILE=""
+          if [ -f "repo/linux.ini" ]; then
+            CFG_FILE="repo/linux.ini"
+          else
+            CFG_FILE=$(find repo -maxdepth 2 -name "*.inf" -type f | head -n 1 || true)
+          fi
 
-          : "${VRAM:=2048}"
-          : "${APP_ID:?Error: id is missing in linux.ini}"
-          : "${APP_NAME:?Error: name is missing in linux.ini}"
+          if [ -z "$CFG_FILE" ]; then
+            echo "Error: No linux.ini or .inf config file found in repo/"
+            exit 1
+          fi
+          echo "Using config file: $CFG_FILE"
+
+          read_kv() {
+            local key="$1"
+            awk -F= -v k="$key" '
+              $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+                val = substr($0, index($0, "=") + 1)
+                gsub(/^[[:space:]\r\n]+|[[:space:]\r\n]+$/, "", val)
+                gsub(/^["'\'']|["'\'']$/, "", val)
+                print val
+                exit
+              }
+            ' "$CFG_FILE"
+          }
+
+          VRAM=$(read_kv "vram")
+          APP_ID=$(read_kv "id")
+          APP_NAME=$(read_kv "name")
+
+          : "${VRAM:?Error: vram is missing in $CFG_FILE}"
+          : "${APP_ID:?Error: id is missing in $CFG_FILE}"
+          : "${APP_NAME:?Error: name is missing in $CFG_FILE}"
 
           if [ "${#APP_ID}" -ne 9 ]; then
             echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
@@ -164,7 +198,7 @@ jobs:
           git -C work/ps4-payload-sdk checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
           sudo apt-get update
-          sudo apt-get install -y git curl unzip xz-utils libc6-dev python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
+          sudo apt-get install -y git curl unzip xz-utils cpio bc bison flex libssl-dev libelf-dev libc6-dev python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
 
           sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
           sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
@@ -219,7 +253,7 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Auto-search releases for latest toolchain and samples, unpack nested archives, and build PKG
+      - name: Apply tweaks, build initramfs & payload ELF from source, and build PKG
         id: build_pkg
         shell: bash
         env:
@@ -233,6 +267,7 @@ jobs:
           ATV_REL="work/android-tv-ps4/releases/release-1.0"
           MB_DIR="work/ps4-multiboot"
           ASSETS_DIR="work/multiboot-assets"
+          PKG_INSTALL_DIR="/user/app/${APP_ID}"
 
           extract_archive() {
             local archive="$1"
@@ -335,6 +370,38 @@ jobs:
           unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
           flatten_sdk_wrappers
 
+          # Overlay user tweaks onto ps4-multiboot sources before building
+          for sub in initramfs overlay payload config scripts src; do
+            if [ -d "repo/$sub" ]; then
+              echo "Applying repo/$sub tweaks -> $MB_DIR/$sub"
+              merge_tree "repo/$sub" "$MB_DIR/$sub"
+            fi
+          done
+
+          # Rewrite hardcoded /data/linux paths in ps4-multiboot to installed PKG directory
+          python3 -c '
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+pkg_dir = sys.argv[2]
+exts = {".c", ".h", ".sh", "", ".py", ".txt", ".mk"}
+for p in root.rglob("*"):
+    if p.is_file() and ".git" not in p.parts and (p.suffix in exts or p.name in {"Makefile", "init"}):
+        try:
+            raw = p.read_bytes()
+            if b"/data/linux" in raw:
+                p.write_bytes(raw.replace(b"/data/linux", pkg_dir.encode("utf-8")))
+                print("Rewrote /data/linux in:", p)
+        except Exception:
+            pass
+' "$MB_DIR" "$PKG_INSTALL_DIR"
+
+          echo "=== ps4-multiboot Makefile & targets ==="
+          head -n 120 "$MB_DIR/Makefile" || true
+
+          # Build initramfs and payload from source
+          make -C "$MB_DIR" initramfs -j"$(nproc)" || true
+          make -C "$MB_DIR" payload -j"$(nproc)" || make -C "$MB_DIR" -j"$(nproc)"
+
           python3 -c "import pathlib, sys; p = pathlib.Path(sys.argv[1]); lines = p.read_text(encoding=\"utf-8\", errors=\"replace\").splitlines(keepends=True); p.write_text(\"\".join((line[:len(line)-len(line.lstrip())] + \"pass  # skipped strict hash/asset check\\n\") if line.lstrip().startswith(\"assert \") else line for line in lines), encoding=\"utf-8\")" "$ATV_REL/build-release.py"
 
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
@@ -356,15 +423,25 @@ jobs:
             printf "console=tty0 vram=%s\n" "${VRAM}" > "$ASSETS_DIR/bootargs.txt"
           fi
 
+          # Stage built initramfs & payload ELF into assets (no placeholder)
+          INITRAMFS_BUILT=$(find "$MB_DIR" -type f \( -name "initramfs*.cpio*" -o -name "initramfs.img" \) | head -n 1 || true)
+          [ -n "$INITRAMFS_BUILT" ] && cp -f "$INITRAMFS_BUILT" "$ASSETS_DIR/"
+
+          PAYLOAD_ELF=$(find "$MB_DIR" -type f -name "*.elf" | grep -v '/\.' | head -n 1 || true)
+          if [ -z "$PAYLOAD_ELF" ]; then
+            echo "Error: No payload .elf was produced by building $MB_DIR from source."
+            find "$MB_DIR" -maxdepth 3 -ls || true
+            exit 1
+          fi
+          echo "Using built payload ELF: $PAYLOAD_ELF"
+          cp -f "$PAYLOAD_ELF" "$ASSETS_DIR/linux.elf"
+
           if [ -f "repo/icon0.png" ]; then
             cp "repo/icon0.png" "$ATV_REL/artwork/icon0.png"
           fi
           if [ -f "repo/pic1.png" ]; then
             cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
           fi
-
-          echo "=== /opt/openorbis top-level, include & lib check ==="
-          ls -la "${OO_PS4_TOOLCHAIN}" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib" || true
 
           python3 "$ATV_REL/prepare-build.py" \
             --sdk "${OO_PS4_TOOLCHAIN}" \
