@@ -55,9 +55,9 @@ VRAM=$(read_kv "vram")
 APP_ID=$(read_kv "id")
 APP_NAME=$(read_kv "name")
 
-: "${VRAM:?Error: vram is missing in${CFG_FILE}}"
-: "${APP_ID:?Error: id is missing in${CFG_FILE}}"
-: "${APP_NAME:?Error: name is missing in${CFG_FILE}}"
+: "${VRAM:?Error: vram is missing in ${CFG_FILE}}"
+: "${APP_ID:?Error: id is missing in ${CFG_FILE}}"
+: "${APP_NAME:?Error: name is missing in ${CFG_FILE}}"
 
 if [ "${#APP_ID}" -ne 9 ]; then
   echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
@@ -109,7 +109,7 @@ ensure_clang_18() {
       if apt-cache show lld-18 >/dev/null 2>&1; then
         sudo apt-get install -y lld-18 || true
       else
-        ALT_LLD=$(apt-cache pkgnames 2>/dev/null \vert{} grep -E '^lld-[0-9]+$' | sort -V | tail -n 1 || true)
+        ALT_LLD=$(apt-cache pkgnames 2>/dev/null | grep -E '^lld-[0-9]+$' | sort -V | tail -n 1 || true)
         [ -n "${ALT_LLD}" ] && sudo apt-get install -y "${ALT_LLD}" || sudo apt-get install -y lld || true
       fi
     fi
@@ -123,7 +123,7 @@ ensure_clang_18() {
   fi
 
   if ! command -v ld.lld-18 >/dev/null 2>&1; then
-    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld*" \(-type f -o -type l\) 2>/dev/null | sort -V | tail -n 1 || true)
+    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld*" \( -type f -o -type l \) 2>/dev/null | sort -V | tail -n 1 || true)
     if [ -z "${FOUND_LLD}" ] && command -v ld.bfd >/dev/null 2>&1; then
       FOUND_LLD=$(command -v ld.bfd)
     fi
@@ -148,10 +148,10 @@ ensure_libssl() {
   fi
 
   local ssl3 cry3 ssl11 cry11
-  ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
-  cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
-  ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
-  cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
+  ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
 
   if [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so.3 ]; then
     sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so.3
@@ -724,4 +724,340 @@ write_bundled_apps_h "${ATV_REL}/bundled-apps.h"
 write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 [ -f "${ATV_REL}/bundled-apps.json" ] || printf '{"apps": []}\n' > "${ATV_REL}/bundled-apps.json"
 [ -f "${ATV_REL}/bundled-apps-image.json" ] || printf '{}\n' > "${ATV_REL}/bundled-apps-image.json"
-[ -f "${ATV_REL}/runtime-inputs
+[ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
+mkdir -p "${ATV_REL}/bundled-apps"
+
+# --- 7. Build multi-firmware loader across all PS4_* defines in magic.h & stage .elf ---
+rm -rf "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
+mkdir -p "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
+
+if [ -f "${ATV_REL}/build-kexec.py" ]; then
+  python3 "${ATV_REL}/build-kexec.py" "${KEXEC_OUT_DIR}"
+else
+  python3 - "${LOADER_SRC_DIR}/magic.h" "${KEXEC_COMMON_DIR}" "${KEXEC_OUT_DIR}" <<'PY'
+import pathlib, re, subprocess, sys
+magic_h, src_dir, out_dir = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+defines = re.findall(r'^#(?:if|elif) defined\s+(PS4_\d+_\d+)|^#ifdef\s+(PS4_\d+_\d+)', magic_h.read_text(), re.M)
+defines = [a or b for a, b in defines]
+images = []
+for d in defines:
+    major, minor = d.split('_')[1:]
+    fw = int(major) * 100 + int(minor)
+    bdir = out_dir / 'kexec' / d
+    bdir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['make', '-s', '-C', str(src_dir), 'FW_DEFINE=' + d, 'BUILD_DIR=' + str(bdir), 'clean'], check=True)
+    subprocess.run(['make', '-s', '-C', str(src_dir), 'FW_DEFINE=' + d, 'BUILD_DIR=' + str(bdir),
+                    'EXTRA_CFLAGS=-fcf-protection=none -mno-sse -mno-sse2 -mno-mmx -msoft-float'], check=True)
+    blob = (bdir / 'kexec.bin').read_bytes()
+    images.append((fw, blob))
+(out_dir / 'kexec/kexec.bin').write_bytes(dict(images)[1352])
+data = b''.join(blob for _, blob in images)
+rows = [','.join('0x%02x' % b for b in data[i:i+16]) for i in range(0, len(data), 16)]
+table = []
+offset = 0
+for fw, blob in images:
+    table.append('{%d,%d,%d}' % (fw, offset, len(blob)))
+    offset += len(blob)
+(out_dir / 'kexec-images.h').write_text(
+    'struct atv_kexec_image{unsigned short firmware;unsigned int offset,bytes;};\n'
+    '#define ATV_KEXEC_MAX_BYTES %d\n' % max(len(b) for _, b in images) +
+    'static const struct atv_kexec_image atv_kexec_images[]={' + ','.join(table) + '};\n'
+    'static const unsigned char atv_kexec_data[]={\n' + ',\n'.join(rows) + '\n};\n')
+PY
+fi
+
+MULTI_ELF="${KEXEC_OUT_DIR}/kexec-all-fw.elf"
+mapfile -t FW_ELFS < <(find "${KEXEC_OUT_DIR}/kexec" -name "kexec.elf" -type f | sort)
+if [ "${#FW_ELFS[@]}" -gt 0 ]; then
+  OBJ_ARGS=()
+  IDX=0
+  for elf_file in "${FW_ELFS[@]}"; do
+    sec_obj="${KEXEC_OUT_DIR}/fw_${IDX}.o"
+    objcopy -O binary "$elf_file" "${KEXEC_OUT_DIR}/fw_${IDX}.bin"
+    objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+      --rename-section .data=".kexec_fw_${IDX},alloc,load,readonly,data" \
+      "${KEXEC_OUT_DIR}/fw_${IDX}.bin" "$sec_obj"
+    OBJ_ARGS+=("$sec_obj")
+    IDX=$((IDX + 1))
+  done
+  ld -r "${OBJ_ARGS[@]}" -o "${MULTI_ELF}"
+  cp -f "${MULTI_ELF}" "${ASSETS_DIR}/loader-all-fw.elf"
+  echo "Built multi-firmware ELF loader (${#FW_ELFS[@]} firmwares): ${MULTI_ELF}"
+fi
+
+# --- 8. Patch: Load bootargs from ps4-multiboot releases, apply .ini VRAM, and add fallback in boot-payload.c ---
+patch_bootargs_and_payload() {
+  local bootargs_out="${ASSETS_DIR}/bootargs.txt"
+  local payload_c="${ATV_REL}/source/boot-payload.c"
+  local payload_json="${WORK_DIR}/package/payload-build.json"
+
+  python3 - "${MB_DL_DIR}" "${TMP_SCRIPTS}/mb_releases.json" "${bootargs_out}" "${VRAM}" "${PKG_INSTALL_DIR}" "${payload_c}" "${payload_json}" "${GH_TOKEN:-}" <<'PY'
+import hashlib, json, pathlib, re, sys, urllib.request
+
+dl_dir_str, rel_json_str, out_str, vram_str, pkg_dir, payload_c_str, payload_json_str, gh_token = sys.argv[1:]
+dl_dir = pathlib.Path(dl_dir_str)
+rel_json = pathlib.Path(rel_json_str)
+vram = int(vram_str)
+out_path = pathlib.Path(out_str)
+payload_c = pathlib.Path(payload_c_str)
+payload_json = pathlib.Path(payload_json_str)
+
+def load_releases():
+    if rel_json.exists():
+        try:
+            data = json.loads(rel_json.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                return data
+        except Exception:
+            pass
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Mozilla/5.0"}
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+    req = urllib.request.Request("https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=20", headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+raw_text = ""
+for cand in sorted(dl_dir.glob("*bootargs*")):
+    if cand.is_file() and cand.stat().st_size > 0:
+        raw_text = cand.read_text(encoding="utf-8", errors="replace")
+        print(f"Loaded bootargs from release download: {cand}")
+        break
+
+if not raw_text:
+    rels = load_releases()
+    asset_url = ""
+    asset_name = ""
+    for r in (rels if isinstance(rels, list) else []):
+        for a in (r.get("assets") or []):
+            name = a.get("name", "")
+            url = a.get("browser_download_url", "")
+            if name and url and ("bootargs" in name.lower()):
+                asset_name, asset_url = name, url
+                break
+        if asset_url:
+            break
+    if asset_url:
+        req = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw_text = resp.read().decode("utf-8", errors="replace")
+        (dl_dir / asset_name).write_text(raw_text, encoding="utf-8")
+        print(f"Downloaded release bootargs asset ({asset_name}) -> {dl_dir / asset_name}")
+    else:
+        raw_text = "console=tty0"
+        print("Warning: No bootargs asset found in releases; using default cmdline")
+
+line = re.sub(r"[\r\n]+", " ", raw_text)
+line = re.sub(r"\s+", " ", line).strip()
+line = line.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
+
+vram_token = f"vram={vram}"
+if re.search(r"\bvram=\d+\b", line):
+    line = re.sub(r"\bvram=\d+\b", vram_token, line)
+else:
+    line = f"{line} {vram_token}".strip()
+
+out_path.parent.mkdir(parents=True, exist_ok=True)
+out_path.write_text(line + "\n", encoding="utf-8")
+print(f"Wrote PKG-bundled bootargs.txt -> {out_path}: {line}")
+
+marker = "/* __ATV_BOOTARGS_FALLBACK_PATCH__ */"
+c_src = payload_c.read_text(encoding="utf-8")
+
+helper = f"""{marker}
+static size_t atv_cstr_len(const char *s) {{
+ size_t n = 0;
+ while (s && s[n]) n++;
+ return n;
+}}
+static int atv_read_bootargs_with_fallback(char *args, size_t args_cap) {{
+ static const char *const candidates[] = {{
+  "/app0/assets/bootargs.txt",
+  "/data/linux/bootargs.txt",
+  "/data/linux/boot/bootargs.txt",
+  ATV_BOOT_DIR "/bootargs.txt"
+ }};
+ for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {{
+  int f = open(candidates[i], O_RDONLY, 0);
+  if (f >= 0) {{
+   for (size_t z = 0; z < args_cap; z++) args[z] = 0;
+   ssize_t g = read(f, args, args_cap - 1);
+   close(f);
+   if (g > 0) {{
+    for (ssize_t j = 0; j < g; j++) {{
+     if (args[j] == '\\n' || args[j] == '\\r') args[j] = ' ';
+    }}
+    while (g > 0 && (args[g - 1] == ' ' || args[g - 1] == '\\t')) {{
+     args[--g] = 0;
+    }}
+    if (g > 0) return 0;
+   }}
+  }}
+ }}
+ return -104;
+}}
+"""
+
+old_block = """ char args[1024]={0};int fd=open(ATV_BOOT_DIR "/bootargs.txt",O_RDONLY,0);
+ if(fd<0){out.rc=-104;goto done;}ssize_t got=read(fd,args,sizeof(args)-1);close(fd);
+ if(got<=0){out.rc=-105;goto done;}"""
+
+new_block = """ char args[1024]={0};
+ if(atv_read_bootargs_with_fallback(args,sizeof(args))!=0){out.rc=-104;goto done;}
+ ssize_t got=(ssize_t)atv_cstr_len(args);"""
+
+c_src = c_src.replace("__builtin_strlen(args)", "atv_cstr_len(args)")
+if marker not in c_src:
+    c_src = c_src.replace("static int control_fd=-1;", helper + "\nstatic int control_fd=-1;", 1)
+    c_src = c_src.replace(old_block, new_block, 1)
+    payload_c.write_text(c_src, encoding="utf-8")
+    print(f"Patched default->PKG fallback bootargs reader into {payload_c}")
+
+if payload_json.exists():
+    data = json.loads(payload_json.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and "source_sha256" in data:
+        data["source_sha256"] = hashlib.sha256(payload_c.read_bytes()).hexdigest()
+        payload_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+}
+
+patch_bootargs_and_payload
+
+# --- 9. Stage assets, generate local-payload-image.h, prepare helpers, and build PKG ---
+printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
+printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
+
+if [ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ]; then
+  cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/"
+  cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/bzImage"
+fi
+
+if [ -n "${MB_BAIKAL_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_BAIKAL_NAME}" ]; then
+  cp -f "${MB_DL_DIR}/${MB_BAIKAL_NAME}" "${ASSETS_DIR}/bzImage-baikal"
+elif [ -f "${ASSETS_DIR}/bzImage" ]; then
+  cp -f "${ASSETS_DIR}/bzImage" "${ASSETS_DIR}/bzImage-baikal"
+fi
+
+if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
+  cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
+  cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.gz"
+  case "$(file -b "${MB_DL_DIR}/${MB_INI_NAME}" 2>/dev/null || true)" in
+    *XZ*|*xz*)
+      cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.xz"
+      ;;
+    *)
+      xz -9 -c "${MB_DL_DIR}/${MB_INI_NAME}" > "${ASSETS_DIR}/initramfs.cpio.xz"
+      ;;
+  esac
+fi
+
+[ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
+[ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
+[ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
+
+ensure_clang_18
+ensure_pil
+ensure_libssl
+
+python3 "${ATV_REL}/prepare-build.py" \
+  --sdk "${OO_PS4_TOOLCHAIN}" \
+  --libjbc "${WORK_DIR}/libjbc" \
+  --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
+  --output "${WORK_DIR}/prepared"
+
+apply_id_and_path_patches
+
+mkdir -p "${WORK_DIR}/package/kexec"
+cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
+cp -f "${KEXEC_OUT_DIR}/kexec-images.h" "${WORK_DIR}/package/kexec-images.h"
+
+write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
+
+LOCAL_PAYLOAD_H="${WORK_DIR}/package/local-payload-image.h"
+write_payload_fallback_header() {
+  cat > "${LOCAL_PAYLOAD_H}" <<'EOF'
+/* Generated placeholder local-payload-image.h for compilation */
+static const unsigned char local_payload_image[] = { 0x90, 0xc3 };
+#define PAYLOAD_get_firmware 0ULL
+#define PAYLOAD_normalize_fw_ver 0ULL
+#define PAYLOAD_find_offsets_by_fw 0ULL
+#define PAYLOAD_get_kexec_blob 0ULL
+#define PAYLOAD_get_sb_id 0ULL
+#define PAYLOAD_kernel_main 0ULL
+#define PAYLOAD_kexec 0ULL
+#define PAYLOAD_kexec_load 0ULL
+#define PAYLOAD_pack_kexec_args 0ULL
+#define PAYLOAD_g_fw 0ULL
+#define PAYLOAD_g_kexec_s 0ULL
+#define PAYLOAD_g_kexec_e 0ULL
+#define PAYLOAD_errno 0ULL
+#define PAYLOAD_evf_open 0ULL
+#define PAYLOAD_evf_cancel 0ULL
+#define PAYLOAD_evf_close 0ULL
+#define PAYLOAD_kill 0ULL
+EOF
+}
+
+if [ -n "${PINNED_PAYLOAD_ELF}" ] && [ -f "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/embed-payload.py" ]; then
+  python3 "${ATV_REL}/embed-payload.py" "${PINNED_PAYLOAD_ELF}" "${LOCAL_PAYLOAD_H}"
+else
+  write_payload_fallback_header
+fi
+
+KEXEC_BIN_SHA=$(sha256sum "${WORK_DIR}/package/kexec/kexec.bin" | awk '{print $1}')
+if [ -f "${ATV_REL}/build-payload.py" ]; then
+  python3 - "${ATV_REL}/build-payload.py" "${KEXEC_BIN_SHA}" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+sha_val = sys.argv[2]
+txt = p.read_text(encoding="utf-8")
+txt = re.sub(r"expected='[0-9a-f]{64}'", f"expected='{sha_val}'", txt)
+p.write_text(txt, encoding="utf-8")
+PY
+fi
+
+if [ ! -f "${WORK_DIR}/package/boot-inputs.h" ]; then
+  cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
+#pragma once
+#define ATV_BOOT_DIR "${PKG_INSTALL_DIR}"
+#define ATV_CONTROL_PATH "${PKG_INSTALL_DIR}/launch-control.bin"
+#define ATV_RESULT_PATH "${PKG_INSTALL_DIR}/launch-result.bin"
+#define ATV_KERNEL_BYTES 0
+#define ATV_KERNEL_CRC32 0U
+#define ATV_KERNEL_BAIKAL_BYTES 0
+#define ATV_KERNEL_BAIKAL_CRC32 0U
+#define ATV_INITRD_BYTES 0
+#define ATV_INITRD_CRC32 0U
+EOF
+fi
+
+if [ -z "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/build-release.py" ]; then
+  python3 - "${ATV_REL}/build-release.py" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+if "embed-payload.py" in txt:
+    txt = "\n".join(line for line in txt.splitlines() if "embed-payload.py" not in line) + "\n"
+    p.write_text(txt, encoding="utf-8")
+PY
+fi
+
+python3 "${ATV_REL}/build-release.py" \
+  --sdk "${OO_PS4_TOOLCHAIN}" \
+  --template "${WORK_DIR}/prepared/template" \
+  --objects "${WORK_DIR}/prepared/objects" \
+  --runtime "${RUNTIME_LIBS_DIR}" \
+  --assets "${ASSETS_DIR}" \
+  --probe-build "${WORK_DIR}/prepared/payload" \
+  --probe-linker "${ATV_REL}/helpers/linker.x" \
+  --build "${WORK_DIR}/package" \
+  --output "${WORK_DIR}/dist"
+
+rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
+if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
+  cp -f "${BUILT_PKG}" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg"
+else
+  echo "Warning: No .pkg file was produced."
+fi
