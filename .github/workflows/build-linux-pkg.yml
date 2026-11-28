@@ -339,9 +339,8 @@ jobs:
 
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
-          if [ ! -f "$ATV_REL/bundled-apps.json" ]; then
-            printf '{\"apps\": []}\n' > "$ATV_REL/bundled-apps.json"
-          fi
+          [ -f "$ATV_REL/bundled-apps.json" ] || printf '{\"apps\": []}\n' > "$ATV_REL/bundled-apps.json"
+          [ -f "$ATV_REL/bundled-apps-image.json" ] || printf '{}\n' > "$ATV_REL/bundled-apps-image.json"
           mkdir -p "$ATV_REL/bundled-apps"
 
           rm -rf "$ASSETS_DIR"
