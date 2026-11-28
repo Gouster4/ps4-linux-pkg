@@ -77,7 +77,7 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 [ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-# --- 3. Install host tools, PIL, clang-18, and libssl compat ---
+# --- 3. Install host tools, PIL, clang-18, and version-safe libssl compat ---
 ensure_pil() {
   if python3 -c "from PIL import Image" >/dev/null 2>&1; then
     return 0
@@ -128,6 +128,10 @@ ensure_clang_18() {
 }
 
 ensure_libssl() {
+  rm -rf "${SSL_COMPAT_DIR}"
+  mkdir -p "${SSL_COMPAT_DIR}"
+  sudo rm -f /etc/ld.so.conf.d/pkgtool-ssl-compat.conf
+
   if command -v apt-get >/dev/null 2>&1; then
     sudo apt-get update || true
     for pkg in libssl3t64 libssl3 libssl1.1 libssl-dev; do
@@ -137,48 +141,38 @@ ensure_libssl() {
     done
   fi
 
-  local ssl_real cry_real
-  ssl_real=$(find /lib /usr/lib /usr/local/lib -name "libssl.so*" -type f 2>/dev/null | head -n 1 || true)
-  cry_real=$(find /lib /usr/lib /usr/local/lib -name "libcrypto.so*" -type f 2>/dev/null | head -n 1 || true)
+  local ssl3 cry3 ssl11 cry11
+  ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
 
-  if [ -z "${ssl_real}" ] && command -v curl >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then
-    for deb_url in \
-      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3_3.0.2-0ubuntu1.19_amd64.deb" \
-      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.4_amd64.deb" \
-      "http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.23_amd64.deb"
-    do
-      if curl -fsSL "$deb_url" -o "${TMP_SCRIPTS}/ssl_fallback.deb" 2>/dev/null; then
-        rm -rf "${TMP_SCRIPTS}/ssl_deb_root"
-        dpkg-deb -x "${TMP_SCRIPTS}/ssl_fallback.deb" "${TMP_SCRIPTS}/ssl_deb_root" || true
-        ssl_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libssl.so*" -type f 2>/dev/null | head -n 1 || true)
-        cry_real=$(find "${TMP_SCRIPTS}/ssl_deb_root" -name "libcrypto.so*" -type f 2>/dev/null | head -n 1 || true)
-        [ -n "${ssl_real}" ] && break
-      fi
-    done
+  if [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so.3 ]; then
+    sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so.3
+  fi
+  if [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so.3 ]; then
+    sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so.3
+  fi
+  if [ -n "${ssl11}" ] && [ ! -e /usr/local/lib/libssl.so.1.1 ]; then
+    sudo ln -sf "$(readlink -f "${ssl11}")" /usr/local/lib/libssl.so.1.1
+  fi
+  if [ -n "${cry11}" ] && [ ! -e /usr/local/lib/libcrypto.so.1.1 ]; then
+    sudo ln -sf "$(readlink -f "${cry11}")" /usr/local/lib/libcrypto.so.1.1
   fi
 
-  sudo mkdir -p /usr/local/lib
-  if [ -n "${ssl_real}" ]; then
-    local sname
-    for sname in libssl.so libssl.so.3 libssl.so.1.1; do
-      ln -sf "${ssl_real}" "${SSL_COMPAT_DIR}/${sname}"
-      sudo ln -sf "${ssl_real}" "/usr/local/lib/${sname}"
-    done
+  if [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so ]; then
+    sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so
+  elif [ -n "${ssl11}" ] && [ ! -e /usr/local/lib/libssl.so ]; then
+    sudo ln -sf "$(readlink -f "${ssl11}")" /usr/local/lib/libssl.so
   fi
 
-  if [ -n "${cry_real}" ]; then
-    local cname
-    for cname in libcrypto.so libcrypto.so.3 libcrypto.so.1.1; do
-      ln -sf "${cry_real}" "${SSL_COMPAT_DIR}/${cname}"
-      sudo ln -sf "${cry_real}" "/usr/local/lib/${cname}"
-    done
+  if [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so ]; then
+    sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so
+  elif [ -n "${cry11}" ] && [ ! -e /usr/local/lib/libcrypto.so ]; then
+    sudo ln -sf "$(readlink -f "${cry11}")" /usr/local/lib/libcrypto.so
   fi
 
-  if [ -n "$(ls -A "${SSL_COMPAT_DIR}" 2>/dev/null)" ]; then
-    printf '%s\n' "${SSL_COMPAT_DIR}" | sudo tee /etc/ld.so.conf.d/pkgtool-ssl-compat.conf >/dev/null 2>&1 || true
-    sudo ldconfig 2>/dev/null || true
-    export LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:/usr/local/lib:${LD_LIBRARY_PATH:-}"
-  fi
+  sudo ldconfig 2>/dev/null || true
 }
 
 if command -v apt-get >/dev/null 2>&1; then
@@ -923,7 +917,6 @@ if "embed-payload.py" in txt:
 PY
 fi
 
-LD_LIBRARY_PATH="${SSL_COMPAT_DIR}:/usr/local/lib:${LD_LIBRARY_PATH:-}" \
 python3 "${ATV_REL}/build-release.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
   --template "${WORK_DIR}/prepared/template" \
