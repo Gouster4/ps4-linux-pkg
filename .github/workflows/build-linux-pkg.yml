@@ -149,7 +149,6 @@ jobs:
           git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
           git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
 
-          # Checkout exact commits pinned by android-tv-ps4/releases/release-1.0/prepare-build.py
           git clone https://github.com/ps4-payload-dev/libjbc.git work/libjbc || git clone https://github.com/OSM-Made/libjbc.git work/libjbc
           git -C work/libjbc checkout 4dd18714fa7af7e15813d6a11537b60bb8c6f79c
 
@@ -218,14 +217,14 @@ jobs:
             "https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases?per_page=5" \
             -o /tmp/wf_scripts/oo_releases.json || printf '[]\n' > /tmp/wf_scripts/oo_releases.json
 
-          python3 - <<'PY'
-import json, pathlib
-data = json.loads(pathlib.Path("/tmp/wf_scripts/oo_releases.json").read_text())
-for rel in data if isinstance(data, list) else []:
-    print("Release:", rel.get("tag_name"))
-    for a in rel.get("assets") or []:
-        print("  Asset:", a.get("name"), a.get("browser_download_url"))
-PY
+          : > /tmp/wf_scripts/list_oo.py
+          printf '%s\n' 'import json, pathlib' >> /tmp/wf_scripts/list_oo.py
+          printf '%s\n' 'data = json.loads(pathlib.Path("/tmp/wf_scripts/oo_releases.json").read_text())' >> /tmp/wf_scripts/list_oo.py
+          printf '%s\n' 'for rel in data if isinstance(data, list) else []:' >> /tmp/wf_scripts/list_oo.py
+          printf '%s\n' '    print("Release:", rel.get("tag_name"))' >> /tmp/wf_scripts/list_oo.py
+          printf '%s\n' '    for a in rel.get("assets") or []:' >> /tmp/wf_scripts/list_oo.py
+          printf '%s\n' '        print("  Asset:", a.get("name"), a.get("browser_download_url"))' >> /tmp/wf_scripts/list_oo.py
+          python3 /tmp/wf_scripts/list_oo.py
 
           if [ -f "${OO_PS4_TOOLCHAIN}/lib/crt1.o" ] && [ -f "${OO_PS4_TOOLCHAIN}/samples/hello_world/sce_module/libc.prx" ]; then
             python3 "$ATV_REL/prepare-build.py" \
@@ -237,7 +236,6 @@ PY
             echo "OpenOrbis SDK crt1.o/samples not yet installed in ${OO_PS4_TOOLCHAIN}; skipping prepare-build.py for now."
           fi
 
-          # Collect any finished .pkg files into work/pkg-out
           find work -type f -name "*.pkg" -exec cp -f {} work/pkg-out/ \;
           ls -lh work/pkg-out || true
 
