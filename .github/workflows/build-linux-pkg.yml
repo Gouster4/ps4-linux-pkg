@@ -244,18 +244,30 @@ jobs:
             esac
           }
 
+          merge_tree() {
+            local src="$1"
+            local dst="$2"
+            [ -d "$src" ] || return 0
+            mkdir -p "$dst"
+            cp -rf "$src"/. "$dst"/ 2>/dev/null || true
+          }
+
           unpack_nested_into_toolchain() {
             local search_dir="$1"
             while IFS= read -r -d '' inner; do
               echo "Unpacking nested archive: $inner"
+              rm -rf /tmp/wf_scripts/nested_tmp
               extract_archive "$inner" /tmp/wf_scripts/nested_tmp
-              cp -rn /tmp/wf_scripts/nested_tmp/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+              echo "Nested top-level items:"
+              ls -la /tmp/wf_scripts/nested_tmp
+              merge_tree /tmp/wf_scripts/nested_tmp "${OO_PS4_TOOLCHAIN}"
+              rm -f "$inner"
               rm -rf /tmp/wf_scripts/nested_tmp
             done < <(find "$search_dir" -maxdepth 2 -type f \( -name "*.tar.gz" -o -name "*.tgz" -o -name "*.tar.xz" -o -name "*.zip" \) -print0)
 
             for sub in "${OO_PS4_TOOLCHAIN}/OpenOrbis-PS4-Toolchain" "${OO_PS4_TOOLCHAIN}/openorbis" "${OO_PS4_TOOLCHAIN}/ps4"; do
               if [ -d "$sub" ]; then
-                cp -rn "$sub"/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+                merge_tree "$sub" "${OO_PS4_TOOLCHAIN}"
               fi
             done
           }
@@ -264,7 +276,7 @@ jobs:
             echo "Downloading override SDK archive from sdk_url..."
             curl -fSL "$SDK_URL" -o /tmp/wf_scripts/override_sdk.archive
             extract_archive /tmp/wf_scripts/override_sdk.archive /tmp/wf_scripts/override_unpack
-            cp -rn /tmp/wf_scripts/override_unpack/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+            merge_tree /tmp/wf_scripts/override_unpack "${OO_PS4_TOOLCHAIN}"
           else
             AUTH_HDR=()
             [ -n "${GH_TOKEN:-}" ] && AUTH_HDR=(-H "Authorization: Bearer ${GH_TOKEN}")
@@ -285,13 +297,13 @@ jobs:
             if [ -n "${TC_URL:-}" ]; then
               curl -fSL "$TC_URL" -o "/tmp/wf_scripts/${TC_NAME}"
               extract_archive "/tmp/wf_scripts/${TC_NAME}" /tmp/wf_scripts/tc_unpack
-              cp -rn /tmp/wf_scripts/tc_unpack/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+              merge_tree /tmp/wf_scripts/tc_unpack "${OO_PS4_TOOLCHAIN}"
             fi
 
             if [ -n "${SMP_URL:-}" ]; then
               curl -fSL "$SMP_URL" -o "/tmp/wf_scripts/${SMP_NAME}"
               extract_archive "/tmp/wf_scripts/${SMP_NAME}" /tmp/wf_scripts/smp_unpack
-              cp -rn /tmp/wf_scripts/smp_unpack/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+              merge_tree /tmp/wf_scripts/smp_unpack "${OO_PS4_TOOLCHAIN}"
             fi
           fi
 
