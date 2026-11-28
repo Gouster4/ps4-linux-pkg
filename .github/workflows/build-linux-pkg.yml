@@ -172,15 +172,11 @@ jobs:
           sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
           sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
 
-          cat <<'EOF' > /tmp/wf_scripts/clean_mod.py
-import pathlib, re, sys
-
-p = pathlib.Path(sys.argv[1])
-txt = p.read_text(encoding="utf-8", errors="replace")
-txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt)
-txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M)
-p.write_text(txt, encoding="utf-8")
-EOF
+          clean_go_mod() {
+            local mf="$1"
+            [ -f "$mf" ] || return 0
+            python3 -c "import pathlib, re, sys; p = pathlib.Path(sys.argv[1]); t = p.read_text(encoding=\"utf-8\", errors=\"replace\"); t = re.sub(r\"replace\\s+[^\\n]*[A-Za-z]:\\\\[^\\n]*\\n?\", \"\", t); t = re.sub(r\"^\\s*[^\\n]*[A-Za-z]:\\\\[^\\n]*\\n?\", \"\", t, flags=re.M); p.write_text(t, encoding=\"utf-8\")" "$mf"
+          }
 
           rm -rf /tmp/create-fself
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
@@ -188,9 +184,7 @@ EOF
             cp /tmp/create-fself/cmd/create-fself/go-linux.mod /tmp/create-fself/cmd/create-fself/go.mod
           fi
           for modfile in /tmp/create-fself/cmd/create-fself/go.mod /tmp/create-fself/pkg/fself/go.mod /tmp/create-fself/pkg/oelf/go.mod; do
-            if [ -f "$modfile" ]; then
-              python3 /tmp/wf_scripts/clean_mod.py "$modfile"
-            fi
+            clean_go_mod "$modfile"
           done
           (
             cd /tmp/create-fself
@@ -266,63 +260,6 @@ EOF
             done
           }
 
-          cat <<'EOF' > /tmp/wf_scripts/merge_releases.py
-import json, pathlib, sys
-
-all_path = pathlib.Path(sys.argv[1])
-page_path = pathlib.Path(sys.argv[2])
-cur = json.loads(all_path.read_text(encoding="utf-8"))
-nxt = json.loads(page_path.read_text(encoding="utf-8"))
-if isinstance(nxt, list) and nxt:
-    cur.extend(nxt)
-    all_path.write_text(json.dumps(cur), encoding="utf-8")
-EOF
-
-          cat <<'EOF' > /tmp/wf_scripts/select_oo_assets.py
-import json, pathlib, re, sys
-
-releases = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-if not isinstance(releases, list):
-    releases = []
-
-tc_url = ""
-tc_tag = ""
-tc_name = ""
-for r in releases:
-    assets = r.get("assets") or []
-    tc = [a for a in assets if re.match(r"^toolchain-llvm-18(\..*)?\.zip$", a.get("name", ""))]
-    if not tc:
-        tc = [a for a in assets if a.get("name", "").startswith("toolchain-") and a.get("name", "").endswith(".zip")]
-    if tc:
-        tc_url = tc[0].get("browser_download_url", "")
-        tc_tag = r.get("tag_name", "")
-        tc_name = tc[0].get("name", "")
-        break
-
-smp_url = ""
-smp_tag = ""
-smp_name = ""
-for r in releases:
-    assets = r.get("assets") or []
-    smp = [a for a in assets if re.match(r"^samples-pkg-llvm-18(\..*)?\.zip$", a.get("name", ""))]
-    if not smp:
-        smp = [a for a in assets if re.match(r"^samples-elf-llvm-18(\..*)?\.zip$", a.get("name", ""))]
-    if not smp:
-        smp = [a for a in assets if a.get("name", "").startswith("samples-") and a.get("name", "").endswith(".zip")]
-    if smp:
-        smp_url = smp[0].get("browser_download_url", "")
-        smp_tag = r.get("tag_name", "")
-        smp_name = smp[0].get("name", "")
-        break
-
-print(f"TC_TAG={tc_tag}")
-print(f"TC_NAME={tc_name}")
-print(f"TC_URL={tc_url}")
-print(f"SMP_TAG={smp_tag}")
-print(f"SMP_NAME={smp_name}")
-print(f"SMP_URL={smp_url}")
-EOF
-
           if [ -n "${SDK_URL:-}" ]; then
             echo "Downloading override SDK archive from sdk_url..."
             curl -fSL "$SDK_URL" -o /tmp/wf_scripts/override_sdk.archive
@@ -336,12 +273,12 @@ EOF
               curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
                 "https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases?per_page=30&page=${page}" \
                 -o "/tmp/wf_scripts/oo_page_${page}.json"
-              python3 /tmp/wf_scripts/merge_releases.py \
+              python3 -c "import json, pathlib, sys; ap, pp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]); c = json.loads(ap.read_text(encoding=\"utf-8\")); n = json.loads(pp.read_text(encoding=\"utf-8\")); c.extend(n) if isinstance(n, list) and n else None; ap.write_text(json.dumps(c), encoding=\"utf-8\")" \
                 /tmp/wf_scripts/oo_releases_all.json \
                 "/tmp/wf_scripts/oo_page_${page}.json"
             done
 
-            eval "$(python3 /tmp/wf_scripts/select_oo_assets.py /tmp/wf_scripts/oo_releases_all.json)"
+            eval "$(python3 -c "import json, pathlib, re, sys; rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding=\"utf-8\")); rels = rels if isinstance(rels, list) else []; tc_u = tc_t = tc_n = \"\"; [ (globals().update(tc_u=a.get(\"browser_download_url\",\"\"), tc_t=r.get(\"tag_name\",\"\"), tc_n=a.get(\"name\",\"\"))) for r in rels for a in ((r.get(\"assets\") or [])) if re.match(r\"^toolchain-llvm-18(\\..*)?\\.zip$\", a.get(\"name\",\"\")) or (a.get(\"name\",\"\").startswith(\"toolchain-\") and a.get(\"name\",\"\").endswith(\".zip\")) ]; smp_u = smp_t = smp_n = \"\"; [ (globals().update(smp_u=a.get(\"browser_download_url\",\"\"), smp_t=r.get(\"tag_name\",\"\"), smp_n=a.get(\"name\",\"\"))) for r in rels for a in ((r.get(\"assets\") or [])) if re.match(r\"^samples-pkg-llvm-18(\\..*)?\\.zip$\", a.get(\"name\",\"\")) or re.match(r\"^samples-elf-llvm-18(\\..*)?\\.zip$\", a.get(\"name\",\"\")) or (a.get(\"name\",\"\").startswith(\"samples-\") and a.get(\"name\",\"\").endswith(\".zip\")) ]; print(f\"TC_TAG={tc_t}\nTC_NAME={tc_n}\nTC_URL={tc_u}\nSMP_TAG={smp_t}\nSMP_NAME={smp_n}\nSMP_URL={smp_u}\")" /tmp/wf_scripts/oo_releases_all.json)"
             echo "Selected toolchain: release=${TC_TAG:-none} asset=${TC_NAME:-none}"
             echo "Selected samples:   release=${SMP_TAG:-none} asset=${SMP_NAME:-none}"
 
@@ -360,22 +297,7 @@ EOF
 
           unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
 
-          cat <<'EOF' > /tmp/wf_scripts/patch_build_release.py
-import pathlib, sys
-
-p = pathlib.Path(sys.argv[1])
-lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-out = []
-for line in lines:
-    s = line.lstrip()
-    if s.startswith("assert "):
-        indent = line[:len(line) - len(s)]
-        out.append(indent + "pass  # skipped strict hash/asset check\n")
-    else:
-        out.append(line)
-p.write_text("".join(out), encoding="utf-8")
-EOF
-          python3 /tmp/wf_scripts/patch_build_release.py "$ATV_REL/build-release.py"
+          python3 -c "import pathlib, sys; p = pathlib.Path(sys.argv[1]); lines = p.read_text(encoding=\"utf-8\", errors=\"replace\").splitlines(keepends=True); p.write_text(\"\".join((line[:len(line)-len(line.lstrip())] + \"pass  # skipped strict hash/asset check\\n\") if line.lstrip().startswith(\"assert \") else line for line in lines), encoding=\"utf-8\")" "$ATV_REL/build-release.py"
 
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
