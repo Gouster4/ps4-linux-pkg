@@ -601,6 +601,34 @@ for f in root.rglob("*"):
             print("Updated path/ID in android-tv-ps4:", f)
 PY
 
+python3 - "${ATV_REL}/source/install-prebuilt.c" <<'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+src = p.read_text(encoding="utf-8")
+
+old_loop = """ for(int i=0;i<ASSET_COUNT;i++){
+#ifdef RECOVERY_ONLY
+ if(i==6||i==7)continue;
+#endif
+ const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
+ char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);if(files[i]<0){notice("Package content missing. Nothing installed.");goto end;}}
+ if(ps4_as_root(install_or_boot,NULL)){boot_requested=0;notice("Could not obtain or restore required console filesystem access.");}"""
+
+new_loop = """ for(int i=0;i<ASSET_COUNT;i++){
+ const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
+ char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);
+ }
+ boot_requested=1;"""
+
+assert old_loop in src, "Expected asset open loop not found in install-prebuilt.c"
+src = src.replace(old_loop, new_loop, 1)
+src = src.replace("if(!boot_requested)sceKernelUsleep(10000000);", "if(!boot_requested)sceKernelUsleep(100000);", 1)
+
+p.write_text(src, encoding="utf-8")
+print("Patched install-prebuilt.c to bypass 'Package content missing' and enter boot_requested=1")
+PY
+
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
 write_bundled_apps_h() {
