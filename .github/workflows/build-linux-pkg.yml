@@ -164,7 +164,7 @@ jobs:
           git -C work/ps4-payload-sdk checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
           sudo apt-get update
-          sudo apt-get install -y git curl unzip xz-utils python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
+          sudo apt-get install -y git curl unzip xz-utils libc6-dev python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
 
           sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
           sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
@@ -223,7 +223,7 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Fetch latest toolchain and latest release with samples, then build PKG
+      - name: Fetch latest toolchain and latest release with samples, unpack nested archives, and build PKG
         id: build_pkg
         shell: bash
         env:
@@ -246,13 +246,22 @@ jobs:
               *.zip) unzip -qo "$archive" -d "$dest" ;;
               *) tar -xf "$archive" -C "$dest" ;;
             esac
-            local top_dirs
-            top_dirs=$(find "$dest" -mindepth 1 -maxdepth 1 -type d)
-            local count
-            count=$(printf "%s\n" "$top_dirs" | grep -c . || true)
-            if [ "$count" -eq 1 ] && [ ! -d "$dest/include" ] && [ ! -d "$dest/lib" ] && [ ! -d "$dest/samples" ]; then
-              cp -rn "$top_dirs"/* "$dest/" 2>/dev/null || true
-            fi
+          }
+
+          unpack_nested_into_toolchain() {
+            local search_dir="$1"
+            while IFS= read -r -d '' inner; do
+              echo "Unpacking nested archive: $inner"
+              extract_archive "$inner" /tmp/wf_scripts/nested_tmp
+              cp -rn /tmp/wf_scripts/nested_tmp/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+              rm -rf /tmp/wf_scripts/nested_tmp
+            done < <(find "$search_dir" -maxdepth 2 -type f \( -name "*.tar.gz" -o -name "*.tgz" -o -name "*.tar.xz" -o -name "*.zip" \) -print0)
+
+            for sub in "${OO_PS4_TOOLCHAIN}/OpenOrbis-PS4-Toolchain" "${OO_PS4_TOOLCHAIN}/openorbis" "${OO_PS4_TOOLCHAIN}/ps4"; do
+              if [ -d "$sub" ]; then
+                cp -rn "$sub"/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
+              fi
+            done
           }
 
           : > /tmp/wf_scripts/select_oo_assets.py
@@ -318,90 +327,9 @@ jobs:
             fi
           fi
 
-          # Normalize paths if toolchain archive extracts under a subfolder like OpenOrbis-PS4-Toolchain or ps4
-          for sub in "${OO_PS4_TOOLCHAIN}/OpenOrbis-PS4-Toolchain" "${OO_PS4_TOOLCHAIN}/openorbis"; do
-            if [ -d "$sub" ]; then
-              cp -rn "$sub"/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
-            fi
-          done
+          unpack_nested_into_toolchain "${OO_PS4_TOOLCHAIN}"
 
           # Patch strict assertions in build-release.py so multiboot assets are accepted
           : > /tmp/wf_scripts/patch_build_release.py
           printf '%s\n' 'import pathlib, sys' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'lines = p.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'out = []' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'for line in lines:' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '    s = line.lstrip()' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '    if s.startswith("assert "):' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '        indent = line[:len(line) - len(s)]' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '        out.append(indent + "pass  # skipped strict hash/asset check\n")' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '    else:' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' '        out.append(line)' >> /tmp/wf_scripts/patch_build_release.py
-          printf '%s\n' 'p.write_text("".join(out), encoding="utf-8")' >> /tmp/wf_scripts/patch_build_release.py
-          python3 /tmp/wf_scripts/patch_build_release.py "$ATV_REL/build-release.py"
-
-          find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
-
-          rm -rf "$ASSETS_DIR"
-          mkdir -p "$ASSETS_DIR"
-          printf "32\n" > "$ASSETS_DIR/data-gib.txt"
-          printf "%s\n" "${VRAM}" > "$ASSETS_DIR/vram.txt"
-          if [ -f "$MB_DIR/config/bootargs.txt" ]; then
-            cp "$MB_DIR/config/bootargs.txt" "$ASSETS_DIR/bootargs.txt"
-          else
-            printf "console=tty0 vram=%s\n" "${VRAM}" > "$ASSETS_DIR/bootargs.txt"
-          fi
-
-          if [ -f "repo/icon0.png" ]; then
-            cp "repo/icon0.png" "$ATV_REL/artwork/icon0.png"
-          fi
-          if [ -f "repo/pic1.png" ]; then
-            cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
-          fi
-
-          echo "=== /opt/openorbis contents check ==="
-          find "${OO_PS4_TOOLCHAIN}" -maxdepth 3 -ls
-
-          python3 "$ATV_REL/prepare-build.py" \
-            --sdk "${OO_PS4_TOOLCHAIN}" \
-            --libjbc work/libjbc \
-            --payload-sdk work/ps4-payload-sdk \
-            --output work/prepared
-
-          python3 "$ATV_REL/build-release.py" \
-            --sdk "${OO_PS4_TOOLCHAIN}" \
-            --template work/prepared/template \
-            --objects work/prepared/objects \
-            --runtime work/runtime-libs \
-            --assets "$ASSETS_DIR" \
-            --probe-build work/prepared/payload \
-            --probe-linker "$ATV_REL/helpers/linker.x" \
-            --build work/package \
-            --output work/dist
-
-          find work/dist -type f -name "*.pkg" -size +0c -exec cp -f {} work/pkg-out/ \; 2>/dev/null || true
-          if compgen -G "work/pkg-out/*.pkg" > /dev/null; then
-            echo "has_pkg=true" >> "$GITHUB_OUTPUT"
-            ls -lh work/pkg-out/*.pkg
-          else
-            echo "has_pkg=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Upload finished PKG artifact
-        uses: actions/upload-artifact@v4
-        if: success() && steps.build_pkg.outputs.has_pkg == 'true'
-        with:
-          name: ps4-multiboot-pkg
-          path: work/pkg-out/*.pkg
-
-      - name: Publish GitHub Release with finished PKG only
-        uses: softprops/action-gh-release@v3
-        if: success() && steps.build_pkg.outputs.has_pkg == 'true'
-        with:
-          tag_name: multiboot-${{ needs.check-changes.outputs.mb_sha }}
-          name: PS4 Multiboot PKG (${{ steps.cfg.outputs.app_name }})
-          body: |
-            Automated PS4 Multiboot PKG build.
-            pkg-sig:${{ needs.check-changes.outputs.combined_sig }}
-          files: work/pkg-out/*.pkg
+          printf '%s\n' 'p = pathlib.Path(sys.argv[1])' >> /tmp/wf_scripts/patch
