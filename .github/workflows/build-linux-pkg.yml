@@ -211,7 +211,7 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Run prepare-build.py and build-release.py when OpenOrbis SDK is present
+      - name: Inspect OpenOrbis toolchain/SDK sources and check missing SDK parts
         id: build_pkg
         shell: bash
         env:
@@ -240,60 +240,41 @@ jobs:
           printf '%s\n' 'p.write_text("".join(out), encoding="utf-8")' >> /tmp/wf_scripts/patch_build_release.py
           python3 /tmp/wf_scripts/patch_build_release.py "$ATV_REL/build-release.py"
 
-          # Remove Android images/APKs/archives
-          find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
+          # Check OpenOrbis releases for downloadable SDK/toolchain archive
+          curl -fsSL -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases?per_page=10" \
+            -o /tmp/wf_scripts/oo_releases.json || printf '[]\n' > /tmp/wf_scripts/oo_releases.json
 
-          # Stage multiboot assets directory
-          rm -rf "$ASSETS_DIR"
-          mkdir -p "$ASSETS_DIR"
-          printf "32\n" > "$ASSETS_DIR/data-gib.txt"
-          printf "%s\n" "${VRAM}" > "$ASSETS_DIR/vram.txt"
-          if [ -f "$MB_DIR/config/bootargs.txt" ]; then
-            cp "$MB_DIR/config/bootargs.txt" "$ASSETS_DIR/bootargs.txt"
-          else
-            printf "console=tty0 vram=%s\n" "${VRAM}" > "$ASSETS_DIR/bootargs.txt"
-          fi
+          : > /tmp/wf_scripts/parse_oo.py
+          printf '%s\n' 'import json, pathlib' >> /tmp/wf_scripts/parse_oo.py
+          printf '%s\n' 'rels = json.loads(pathlib.Path("/tmp/wf_scripts/oo_releases.json").read_text())' >> /tmp/wf_scripts/parse_oo.py
+          printf '%s\n' 'for r in rels if isinstance(rels, list) else []:' >> /tmp/wf_scripts/parse_oo.py
+          printf '%s\n' '    print("TAG:", r.get("tag_name"))' >> /tmp/wf_scripts/parse_oo.py
+          printf '%s\n' '    for a in r.get("assets") or []:' >> /tmp/wf_scripts/parse_oo.py
+          printf '%s\n' '        print("  ASSET:", a.get("name"), "->", a.get("browser_download_url"))' >> /tmp/wf_scripts/parse_oo.py
+          python3 /tmp/wf_scripts/parse_oo.py
 
-          if [ -f "repo/icon0.png" ]; then
-            cp "repo/icon0.png" "$ATV_REL/artwork/icon0.png"
-          fi
-          if [ -f "repo/pic1.png" ]; then
-            cp "repo/pic1.png" "$ATV_REL/artwork/pic1.png"
-          fi
-
-          # Check for full OpenOrbis SDK sysroot/CRT/sample files before invoking prepare-build.py + build-release.py
-          if [ -f "${OO_PS4_TOOLCHAIN}/lib/crt1.o" ] \
-            && [ -f "${OO_PS4_TOOLCHAIN}/lib/link.x" ] \
-            && [ -x "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" ] \
-            && [ -f "${OO_PS4_TOOLCHAIN}/samples/hello_world/sce_module/libc.prx" ]; then
-
-            python3 "$ATV_REL/prepare-build.py" \
-              --sdk "${OO_PS4_TOOLCHAIN}" \
-              --libjbc work/libjbc \
-              --payload-sdk work/ps4-payload-sdk \
-              --output work/prepared
-
-            python3 "$ATV_REL/build-release.py" \
-              --sdk "${OO_PS4_TOOLCHAIN}" \
-              --template work/prepared/template \
-              --objects work/prepared/objects \
-              --runtime work/runtime-libs \
-              --assets "$ASSETS_DIR" \
-              --probe-build work/prepared/payload \
-              --probe-linker "$ATV_REL/helpers/linker.x" \
-              --build work/package \
-              --output work/dist
-          else
-            echo "Missing OpenOrbis SDK sysroot/crt1.o/link.x/create-gp4/samples in ${OO_PS4_TOOLCHAIN}."
-          fi
+          # Check what files are currently missing in /opt/openorbis
+          for req in \
+            "${OO_PS4_TOOLCHAIN}/lib/crt1.o" \
+            "${OO_PS4_TOOLCHAIN}/lib/link.x" \
+            "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" \
+            "${OO_PS4_TOOLCHAIN}/samples/hello_world/sce_sys/about/right.sprx" \
+            "${OO_PS4_TOOLCHAIN}/samples/hello_world/sce_module/libc.prx" \
+            "${OO_PS4_TOOLCHAIN}/samples/hello_world/sce_module/libSceFios2.prx"
+          do
+            if [ -e "$req" ]; then
+              echo "FOUND: $req"
+            else
+              echo "MISSING: $req"
+            fi
+          done
 
           find work/dist -type f -name "*.pkg" -size +0c -exec cp -f {} work/pkg-out/ \; 2>/dev/null || true
           if compgen -G "work/pkg-out/*.pkg" > /dev/null; then
             echo "has_pkg=true" >> "$GITHUB_OUTPUT"
-            ls -lh work/pkg-out/*.pkg
           else
             echo "has_pkg=false" >> "$GITHUB_OUTPUT"
-            echo "No .pkg built yet because OpenOrbis SDK sysroot/crt1.o/link.x/create-gp4/samples are not in /opt/openorbis."
           fi
 
       - name: Upload finished PKG artifact
