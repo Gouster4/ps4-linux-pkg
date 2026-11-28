@@ -599,6 +599,11 @@ marker = "/* __ATV_BOOTARGS_FALLBACK_PATCH__ */"
 c_src = payload_c.read_text(encoding="utf-8")
 
 helper = f"""{marker}
+static size_t atv_cstr_len(const char *s) {{
+ size_t n = 0;
+ while (s && s[n]) n++;
+ return n;
+}}
 static int atv_read_bootargs_with_fallback(char *args, size_t args_cap) {{
  static const char *const candidates[] = {{
   "/data/linux/bootargs.txt",
@@ -632,8 +637,9 @@ old_block = """ char args[1024]={0};int fd=open(ATV_BOOT_DIR "/bootargs.txt",O_R
 
 new_block = """ char args[1024]={0};
  if(atv_read_bootargs_with_fallback(args,sizeof(args))!=0){out.rc=-104;goto done;}
- ssize_t got=(ssize_t)__builtin_strlen(args);"""
+ ssize_t got=(ssize_t)atv_cstr_len(args);"""
 
+c_src = c_src.replace("__builtin_strlen(args)", "atv_cstr_len(args)")
 if marker not in c_src:
     c_src = c_src.replace("static int control_fd=-1;", helper + "\nstatic int control_fd=-1;", 1)
     c_src = c_src.replace(old_block, new_block, 1)
@@ -736,7 +742,19 @@ if [ -f "${ATV_REL}/build-payload.py" ]; then
   python3 "${ATV_REL}/build-payload.py" \
     --build "${WORK_DIR}/package" \
     --probe-build "${WORK_DIR}/prepared/payload" \
-    --probe-linker "${ATV_REL}/helpers/linker.x"
+    --probe-linker "${ATV_REL}/helpers/linker.x" || {
+    echo "=== Direct ld diagnostic ==="
+    ld -T "${ATV_REL}/helpers/linker.x" --gc-sections --build-id=none \
+      -o "${WORK_DIR}/package/boot-payload.elf" \
+      "${WORK_DIR}/prepared/payload/kernel.o" \
+      "${WORK_DIR}/prepared/payload/module.o" \
+      "${WORK_DIR}/prepared/payload/file.o" \
+      "${WORK_DIR}/prepared/payload/syscall.o" \
+      "${WORK_DIR}/package/boot-payload.o" \
+      "${WORK_DIR}/prepared/payload/start.o" \
+      "${WORK_DIR}/prepared/payload/memory.o"
+    exit 1
+  }
 fi
 
 python3 "${ATV_REL}/build-release.py" \
