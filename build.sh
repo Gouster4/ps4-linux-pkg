@@ -955,9 +955,11 @@ python3 "${ATV_REL}/build-release.py" \
   --build "${WORK_DIR}/package" \
   --output "${WORK_DIR}/dist"
 
-find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c -exec cp -f {} "${PKG_OUT_DIR}/" \; 2>/dev/null || true
-if compgen -G "${PKG_OUT_DIR}/*.pkg" > /dev/null; then
-  ls -lh "${PKG_OUT_DIR}"/*.pkg
+rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
+if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
+  cp -f "${BUILT_PKG}" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg"
 else
   echo "Warning: No .pkg file was produced."
 fi
