@@ -7,6 +7,10 @@ on:
         description: "Force build and release even if relevant files have not changed"
         type: boolean
         default: false
+      sdk_url:
+        description: "Optional URL to a .tar.gz / .tar.xz / .zip OpenOrbis PS4 toolchain archive"
+        type: string
+        default: ""
   schedule:
     - cron: "0 8 * * *"
   push:
@@ -160,7 +164,7 @@ jobs:
           git -C work/ps4-payload-sdk checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
           sudo apt-get update
-          sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
+          sudo apt-get install -y git curl unzip xz-utils python3 python3-pil make gcc g++ clang-18 lld-18 binutils golang-go
 
           sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
           sudo ln -sf /usr/bin/ld.lld-18 /usr/local/bin/ld.lld
@@ -211,33 +215,35 @@ jobs:
           ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
           chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 
-      - name: Populate OpenOrbis toolchain files and run prepare-build.py + build-release.py
+      - name: Unpack optional OpenOrbis SDK archive and run prepare-build.py + build-release.py
         id: build_pkg
         shell: bash
         env:
           VRAM: ${{ steps.cfg.outputs.vram }}
           APP_ID: ${{ steps.cfg.outputs.app_id }}
           APP_NAME: ${{ steps.cfg.outputs.app_name }}
+          SDK_URL: ${{ inputs.sdk_url }}
         run: |
           set -euo pipefail
           ATV_REL="work/android-tv-ps4/releases/release-1.0"
           MB_DIR="work/ps4-multiboot"
           ASSETS_DIR="work/multiboot-assets"
 
-          # Clone OpenOrbis-PS4-Toolchain repo and copy any headers/samples/scripts if present
-          rm -rf /tmp/OpenOrbis-PS4-Toolchain
-          git clone --depth 1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git /tmp/OpenOrbis-PS4-Toolchain || true
-          if [ -d /tmp/OpenOrbis-PS4-Toolchain/include ]; then
-            cp -r /tmp/OpenOrbis-PS4-Toolchain/include/* "${OO_PS4_TOOLCHAIN}/include/" 2>/dev/null || true
+          if [ -n "${SDK_URL:-}" ]; then
+            echo "Downloading OpenOrbis SDK archive from provided URL..."
+            curl -fSL "$SDK_URL" -o /tmp/wf_scripts/oo_sdk.archive
+            mkdir -p /tmp/wf_scripts/oo_sdk_unpack
+            case "$SDK_URL" in
+              *.zip) unzip -q /tmp/wf_scripts/oo_sdk.archive -d /tmp/wf_scripts/oo_sdk_unpack ;;
+              *) tar -xf /tmp/wf_scripts/oo_sdk.archive -C /tmp/wf_scripts/oo_sdk_unpack ;;
+            esac
+            SRC_ROOT="/tmp/wf_scripts/oo_sdk_unpack"
+            SUB_COUNT=$(find "$SRC_ROOT" -mindepth 1 -maxdepth 1 -type d | wc -l)
+            if [ "$SUB_COUNT" -eq 1 ] && [ ! -d "$SRC_ROOT/include" ] && [ ! -d "$SRC_ROOT/lib" ]; then
+              SRC_ROOT=$(find "$SRC_ROOT" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            fi
+            cp -rn "$SRC_ROOT"/* "${OO_PS4_TOOLCHAIN}/" 2>/dev/null || true
           fi
-          if [ -d /tmp/OpenOrbis-PS4-Toolchain/samples ]; then
-            mkdir -p "${OO_PS4_TOOLCHAIN}/samples"
-            cp -r /tmp/OpenOrbis-PS4-Toolchain/samples/* "${OO_PS4_TOOLCHAIN}/samples/" 2>/dev/null || true
-          fi
-          if [ -d /tmp/OpenOrbis-PS4-Toolchain/lib ]; then
-            cp -r /tmp/OpenOrbis-PS4-Toolchain/lib/* "${OO_PS4_TOOLCHAIN}/lib/" 2>/dev/null || true
-          fi
-          find /tmp/OpenOrbis-PS4-Toolchain -maxdepth 4 2>/dev/null || true
 
           # Patch strict assertions in build-release.py so multiboot assets are accepted
           : > /tmp/wf_scripts/patch_build_release.py
@@ -255,8 +261,10 @@ jobs:
           printf '%s\n' 'p.write_text("".join(out), encoding="utf-8")' >> /tmp/wf_scripts/patch_build_release.py
           python3 /tmp/wf_scripts/patch_build_release.py "$ATV_REL/build-release.py"
 
+          # Remove Android images/APKs/archives
           find work -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
+          # Stage multiboot assets directory
           rm -rf "$ASSETS_DIR"
           mkdir -p "$ASSETS_DIR"
           printf "32\n" > "$ASSETS_DIR/data-gib.txt"
@@ -305,7 +313,7 @@ jobs:
               --build work/package \
               --output work/dist
           else
-            echo "Still missing SDK files above; inspect the OpenOrbis repo tree printed above."
+            echo "Skipped prepare-build.py and build-release.py because required OpenOrbis SDK files are missing."
           fi
 
           find work/dist -type f -name "*.pkg" -size +0c -exec cp -f {} work/pkg-out/ \; 2>/dev/null || true
