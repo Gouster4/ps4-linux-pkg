@@ -77,7 +77,28 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 [ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-# --- 3. Install host tools, clang-18, and libssl compat ---
+# --- 3. Install host tools, PIL, clang-18, and libssl compat ---
+ensure_pil() {
+  if python3 -c "from PIL import Image" >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update || true
+    sudo apt-get install -y python3-pil || true
+  fi
+  if python3 -c "from PIL import Image" >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v uv >/dev/null 2>&1; then
+    uv pip install --python "$(command -v python3)" --break-system-packages pillow || true
+  elif python3 -m pip --version >/dev/null 2>&1; then
+    python3 -m pip install --break-system-packages pillow || true
+  elif command -v pip3 >/dev/null 2>&1; then
+    pip3 install --break-system-packages pillow || true
+  fi
+  python3 -c "from PIL import Image"
+}
+
 ensure_clang_18() {
   if command -v clang-18 >/dev/null 2>&1; then
     return 0
@@ -111,6 +132,7 @@ if command -v apt-get >/dev/null 2>&1; then
   command -v clang-18 >/dev/null 2>&1 || NEED_APT=1
   command -v gcc >/dev/null 2>&1 || NEED_APT=1
   command -v go >/dev/null 2>&1 || NEED_APT=1
+  python3 -c "from PIL import Image" >/dev/null 2>&1 || NEED_APT=1
   find /lib /usr/lib -name "libssl.so*" 2>/dev/null | grep -q . || NEED_APT=1
   if [ "${NEED_APT}" -eq 1 ]; then
     sudo apt-get update || true
@@ -131,6 +153,7 @@ if command -v apt-get >/dev/null 2>&1; then
 fi
 
 ensure_clang_18
+ensure_pil
 
 SSL_REAL=$(find /lib /usr/lib -name "libssl.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
 CRY_REAL=$(find /lib /usr/lib -name "libcrypto.so*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
@@ -809,6 +832,7 @@ fi
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
 
 ensure_clang_18
+ensure_pil
 
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
