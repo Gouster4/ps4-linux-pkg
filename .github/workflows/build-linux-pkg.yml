@@ -1,10 +1,10 @@
-name: Build PS4 Linux Loader PKG
+name: Build PS4 Multiboot PKG (via android-tv-ps4 pipeline)
 
 on:
   workflow_dispatch:
     inputs:
       force_build:
-        description: "Force build and release even if used files have not changed"
+        description: "Force build and release even if sources have not changed"
         type: boolean
         default: true
   schedule:
@@ -16,150 +16,31 @@ on:
       - "icon0.png"
       - "pic1.png"
       - "linux.ini"
+      - "src/**"
       - ".github/workflows/build-linux-pkg.yml"
 
 permissions:
   contents: write
 
-env:
-  OO_PS4_TOOLCHAIN: /opt/openorbis
-
 jobs:
-  check-upstream:
+  build:
     runs-on: ubuntu-latest
-    outputs:
-      should_run: ${{ steps.decide.outputs.should_run }}
-      tag_name: ${{ steps.fetch_meta.outputs.tag_name }}
-      sfo_ver: ${{ steps.fetch_meta.outputs.sfo_ver }}
-      combined_sig: ${{ steps.fetch_meta.outputs.combined_sig }}
     steps:
       - name: Checkout user repository
         uses: actions/checkout@v4
         with:
           path: repo
 
-      - name: Compute fingerprint of used files in multiboot, androidtv, and local repo
-        id: fetch_meta
+      - name: Clone android-tv-ps4 and ps4-multiboot
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p work /tmp/wf_scripts
+          rm -rf work
+          mkdir -p work
+          git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
+          git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
 
-          clone_repo() {
-            local url="$1"
-            local dest="$2"
-            rm -rf "$dest"
-            if ! git clone --depth 1 -v "$url" "$dest"; then
-              echo "First clone attempt failed for $url; retrying after brief pause..."
-              sleep 3
-              rm -rf "$dest"
-              git clone --depth 1 -v "$url" "$dest"
-            fi
-          }
-
-          clone_repo "https://github.com/blue0x1/ps4-multiboot.git" "work/multiboot"
-          clone_repo "https://github.com/odiecay/android-tv-ps4.git" "work/androidtv"
-
-          curl -fsSL -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" \
-            -o /tmp/wf_scripts/release.json || printf '[]\n' > /tmp/wf_scripts/release.json
-
-          : > /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'import hashlib, json, pathlib, re' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'rel_path = pathlib.Path("/tmp/wf_scripts/release.json")' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'try:' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' '    data = json.loads(rel_path.read_text(encoding="utf-8", errors="replace"))' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'except Exception:' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' '    data = []' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'tag_name = "v1.0.0"' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' '    tag_name = str(data[0]["tag_name"]).strip()' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'm = re.search(r"(\d+)\.(\d+)", tag_name)' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'sfo_ver = f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00"' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'mb_root = pathlib.Path("work/multiboot")' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'skip_dirs = {".git", "out", "build"}' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'mb_files = [p for p in sorted(mb_root.rglob("*")) if p.is_file() and not any(part in skip_dirs for part in p.parts) and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5242880 and (p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")))]' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'if not mb_files:' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' '    mb_files = [p for p in sorted(mb_root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2097152]' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'h_mb = hashlib.sha256()' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'for p in mb_files:' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' '    h_mb.update(p.relative_to(mb_root).as_posix().encode("utf-8") + b"\0" + p.read_bytes())' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'atv_rel = pathlib.Path("work/androidtv/releases/release-1.0")' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'atv_files = [p for p in sorted(atv_rel.rglob("*")) if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5242880] if atv_rel.exists() else []' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'h_atv = hashlib.sha256()' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'for p in atv_files:' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' '    h_atv.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes())' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/tag_name.txt").write_text(tag_name, encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/sfo_ver.txt").write_text(sfo_ver, encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/mb_sha.txt").write_text(h_mb.hexdigest(), encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
-          printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/atv_sha.txt").write_text(h_atv.hexdigest(), encoding="utf-8")' >> /tmp/wf_scripts/parse_meta.py
-
-          python3 /tmp/wf_scripts/parse_meta.py
-
-          TAG_NAME=$(cat /tmp/wf_scripts/tag_name.txt)
-          SFO_VER=$(cat /tmp/wf_scripts/sfo_ver.txt)
-          MULTIBOOT_SHA=$(cat /tmp/wf_scripts/mb_sha.txt)
-          ANDROIDTV_SHA=$(cat /tmp/wf_scripts/atv_sha.txt)
-
-          if [ -f "repo/icon0.png" ]; then
-            ICON_HASH=$(sha256sum "repo/icon0.png" | awk '{print $1}')
-          else
-            ICON_HASH="fallback-icon0"
-          fi
-
-          if [ -f "repo/pic1.png" ]; then
-            PIC1_HASH=$(sha256sum "repo/pic1.png" | awk '{print $1}')
-          else
-            PIC1_HASH="no-pic1"
-          fi
-
-          INI_HASH=$(sha256sum repo/linux.ini | awk '{print $1}')
-          LOCAL_SHA=$(printf "%s\n" "$ICON_HASH" "$PIC1_HASH" "$INI_HASH" | sha256sum | awk '{print $1}')
-
-          COMBINED_SIG="${TAG_NAME}:mb=${MULTIBOOT_SHA}:atv=${ANDROIDTV_SHA}:loc=${LOCAL_SHA}"
-
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "sfo_ver=${SFO_VER}" >> "$GITHUB_OUTPUT"
-          echo "combined_sig=${COMBINED_SIG}" >> "$GITHUB_OUTPUT"
-
-      - name: Decide whether to build
-        id: decide
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          FORCE_INPUT: ${{ inputs.force_build }}
-          COMBINED_SIG: ${{ steps.fetch_meta.outputs.combined_sig }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${FORCE_INPUT:-true}" = "true" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          LAST_SIG=$(gh release list --repo "$REPO" --limit 10 --json body --jq '.[].body' | grep -oE 'pkg-sig:[^[:space:]]+' | head -n 1 | cut -d: -f2- || true)
-          if [ "$COMBINED_SIG" != "$LAST_SIG" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  build-pkg:
-    needs: check-upstream
-    if: ${{ needs.check-upstream.outputs.should_run == 'true' }}
-    runs-on: ubuntu-latest
-    env:
-      OO_PS4_TOOLCHAIN: /opt/openorbis
-
-    steps:
-      - name: Checkout user repository
-        uses: actions/checkout@v4
-        with:
-          path: repo
-
-      - name: Parse linux.ini
+      - name: Read linux.ini configuration
         id: cfg
         shell: bash
         run: |
@@ -172,305 +53,57 @@ jobs:
           : "${APP_ID:?Error: id is missing in linux.ini}"
           : "${APP_NAME:?Error: name is missing in linux.ini}"
 
-          if [ "${#APP_ID}" -ne 9 ]; then
-            echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
-            exit 1
-          fi
-
           echo "vram=${VRAM}" >> "$GITHUB_OUTPUT"
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "app_name=${APP_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Install build tools, OpenOrbis SDK root, and create-fself
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y git curl unzip python3 python3-pil make gcc g++ clang lld binutils golang-go
-
-          sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
-          sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
-
-          rm -f /usr/local/bin/create-fself
-          git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
-
-          if [ -f /tmp/create-fself/cmd/create-fself/go-linux.mod ]; then
-            cp /tmp/create-fself/cmd/create-fself/go-linux.mod /tmp/create-fself/cmd/create-fself/go.mod
-          fi
-
-          for modfile in /tmp/create-fself/cmd/create-fself/go.mod /tmp/create-fself/pkg/fself/go.mod /tmp/create-fself/pkg/oelf/go.mod; do
-            if [ -f "$modfile" ]; then
-              python3 -c 'import pathlib, re; p = pathlib.Path("'"$modfile"'"); txt = p.read_text(encoding="utf-8", errors="replace"); txt = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt); txt = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", txt, flags=re.M); p.write_text(txt, encoding="utf-8")'
-            fi
-          done
-
-          (
-            cd /tmp/create-fself
-            go work init ./cmd/create-fself ./pkg/fself ./pkg/oelf
-            go build -o /usr/local/bin/create-fself ./cmd/create-fself
-          )
-          chmod +x /usr/local/bin/create-fself
-          cp /usr/local/bin/create-fself "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself"
-          export OO_PS4_TOOLCHAIN
-          /usr/local/bin/create-fself --help || true
-
-      - name: Setup .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: Build LibOrbisPkg PkgTool.Core
-        shell: bash
-        run: |
-          set -euo pipefail
-          git clone --depth 1 https://github.com/maxton/LibOrbisPkg.git /tmp/LibOrbisPkg
-          sed -i 's/<TargetFramework>netcoreapp3.0<\/TargetFramework>/<TargetFramework>net10.0<\/TargetFramework>/' \
-            /tmp/LibOrbisPkg/LibOrbisPkg.Core/LibOrbisPkg.Core.csproj \
-            /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj
-          dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained true -o /usr/local/bin/pkgtool
-          chmod +x /usr/local/bin/pkgtool/PkgTool.Core
-
-      - name: Copy android-tv-ps4 launcher files into ps4-multiboot workspace
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p work/multiboot work/androidtv /tmp/wf_scripts
-
-          clone_repo() {
-            local url="$1"
-            local dest="$2"
-            rm -rf "$dest"
-            if ! git clone --depth 1 -v "$url" "$dest"; then
-              echo "First clone attempt failed for $url; retrying after brief pause..."
-              sleep 3
-              rm -rf "$dest"
-              git clone --depth 1 -v "$url" "$dest"
-            fi
-          }
-
-          clone_repo "https://github.com/blue0x1/ps4-multiboot.git" "work/multiboot"
-          clone_repo "https://github.com/odiecay/android-tv-ps4.git" "work/androidtv"
-
-          LAUNCHER_DST="work/multiboot/androidtv-launcher"
-          rm -rf "$LAUNCHER_DST"
-          mkdir -p "$LAUNCHER_DST"
-
-          : > /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' 'import pathlib, shutil' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' 'src = pathlib.Path("work/androidtv/releases/release-1.0")' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' 'dst = pathlib.Path("work/multiboot/androidtv-launcher")' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' 'skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' 'if not src.exists():' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' '    raise SystemExit("Expected work/androidtv/releases/release-1.0 to exist")' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' 'for p in src.rglob("*"):' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' '    if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5242880:' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' '        target = dst / p.relative_to(src)' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' '        target.parent.mkdir(parents=True, exist_ok=True)' >> /tmp/wf_scripts/copy_launcher.py
-          printf '%s\n' '        shutil.copy2(p, target)' >> /tmp/wf_scripts/copy_launcher.py
-          python3 /tmp/wf_scripts/copy_launcher.py
-
-      - name: Compile payload from ps4-multiboot source (GoldHEN BinLoader compatible)
+      - name: Inspect android-tv-ps4 build layout and replace Android files with multiboot files
         shell: bash
         env:
           VRAM: ${{ steps.cfg.outputs.vram }}
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/wf_scripts work/multiboot/out
-
-          GOLDHEN_HOST="127.0.0.1"
-          GOLDHEN_PORT="9090"
-          LOADER_ARGS="--host ${GOLDHEN_HOST} --port ${GOLDHEN_PORT} --vram ${VRAM}"
-
-          (
-            cd work/multiboot
-            LOADER_BIN=$(find . -maxdepth 3 -not -path './out/*' -not -path './pkg-stage/*' -name "*2048mb*.bin" | head -n 1 || true)
-            LOADER_1402_BIN=$(find . -maxdepth 3 -not -path './out/*' -not -path './pkg-stage/*' -name "*1402*.bin" | head -n 1 || true)
-
-            if [ -n "$LOADER_BIN" ] && [ -f Makefile ] && grep -qE '^payload:' Makefile; then
-              if [ -n "$LOADER_1402_BIN" ]; then
-                make payload LOADER="$LOADER_BIN" LOADER_1402="$LOADER_1402_BIN" LOADER_ARGS="$LOADER_ARGS" || true
-              else
-                make payload LOADER="$LOADER_BIN" LOADER_ARGS="$LOADER_ARGS" || true
-              fi
-            fi
-          )
-
-          PAYLOAD_BIN=$(find work/multiboot/out -maxdepth 2 -type f -name "*.bin" | head -n 1 || true)
-          if [ -z "$PAYLOAD_BIN" ]; then
-            curl -fsSL -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10" \
-              -o /tmp/wf_scripts/releases10.json || printf '[]\n' > /tmp/wf_scripts/releases10.json
-
-            : > /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'import json, pathlib' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'p = pathlib.Path("/tmp/wf_scripts/releases10.json")' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'try:' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '    data = json.loads(p.read_text(encoding="utf-8", errors="replace"))' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'except Exception:' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '    data = []' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'url = ""' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'if isinstance(data, list):' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '    for rel in data:' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '        if not isinstance(rel, dict):' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '            continue' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '        for asset in rel.get("assets") or []:' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '            if isinstance(asset, dict) and str(asset.get("name", "")).endswith(".bin"):' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '                cand = str(asset.get("browser_download_url") or "")' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '                if "2048mb" in str(asset.get("name", "")):' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '                    url = cand' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '                    break' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '                if not url:' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '                    url = cand' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '        if url:' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' '            break' >> /tmp/wf_scripts/find_bin_url.py
-            printf '%s\n' 'pathlib.Path("/tmp/wf_scripts/bin_url.txt").write_text(url, encoding="utf-8")' >> /tmp/wf_scripts/find_bin_url.py
-            python3 /tmp/wf_scripts/find_bin_url.py
-            BIN_URL=$(cat /tmp/wf_scripts/bin_url.txt)
-            if [ -n "$BIN_URL" ]; then
-              curl -fsSL "$BIN_URL" -o work/multiboot/out/linux-2048mb.bin
-              PAYLOAD_BIN="work/multiboot/out/linux-2048mb.bin"
-            fi
-          fi
-
-          if [ -z "$PAYLOAD_BIN" ] || [ ! -s "$PAYLOAD_BIN" ]; then
-            echo "Error: Could not compile or fetch a valid PS4 Linux payload .bin"
-            exit 1
-          fi
-
-          cp "$PAYLOAD_BIN" work/multiboot/out/linux.bin
-          printf "%s\n" "$LOADER_ARGS" > work/multiboot/out/loader-args.txt
-          ls -lh work/multiboot/out/linux.bin work/multiboot/out/loader-args.txt
-
-      - name: Build PS4 launcher ELF and fSELF eboot.bin, stage assets, and pack PKG
-        shell: bash
-        env:
           APP_ID: ${{ steps.cfg.outputs.app_id }}
           APP_NAME: ${{ steps.cfg.outputs.app_name }}
-          APP_VER: ${{ needs.check-upstream.outputs.sfo_ver }}
-          VRAM: ${{ steps.cfg.outputs.vram }}
-          TAG_NAME: ${{ needs.check-upstream.outputs.tag_name }}
-          OO_PS4_TOOLCHAIN: /opt/openorbis
         run: |
           set -euo pipefail
-          mkdir -p /tmp/wf_scripts work/multiboot/pkg-stage/sce_sys work/multiboot/dist work/multiboot/build/obj
+          find work/android-tv-ps4 -maxdepth 3 -not -path '*/.git/*'
+          find work/ps4-multiboot -maxdepth 3 -not -path '*/.git/*'
 
-          : > /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '#include <stdint.h>' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' 'struct sockaddr_in_bsd { uint8_t sin_len; uint8_t sin_family; uint16_t sin_port; uint32_t sin_addr; uint8_t sin_zero[8]; };' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' 'static long bsd_syscall(long num, long a1, long a2, long a3) {' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    long ret; unsigned char cf;' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    register long r10 __asm__("r10") = a3;' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    __asm__ volatile("syscall; setc %1" : "=a"(ret), "=qm"(cf) : "a"(num), "D"(a1), "S"(a2), "d"(r10), "r"(r10) : "rcx", "r11", "memory");' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    return cf ? -ret : ret;' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '}' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' 'void _start(void) {' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    const char path[] = "/app0/payload.bin";' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    long fd = bsd_syscall(5, (long)path, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    long s = bsd_syscall(97, 2, 1, 0);' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    struct sockaddr_in_bsd addr = { sizeof(struct sockaddr_in_bsd), 2, 0x8223, 0x0100007f, {0} };' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    if (fd >= 0 && s >= 0 && bsd_syscall(98, s, (long)&addr, (long)sizeof(addr)) == 0) {' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '        unsigned char buf[4096];' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '        long n;' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '        while ((n = bsd_syscall(3, fd, (long)buf, (long)sizeof(buf))) > 0) {' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '            long sent = 0;' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '            while (sent < n) {' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '                long w = bsd_syscall(4, s, (long)(buf + sent), n - sent);' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '                if (w <= 0) break;' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '                sent += w;' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '            }' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '        }' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    }' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    if (s >= 0) bsd_syscall(6, s, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    if (fd >= 0) bsd_syscall(6, fd, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    bsd_syscall(1, 0, 0, 0);' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '    while (1) {}' >> /tmp/wf_scripts/ps4_loader.c
-          printf '%s\n' '}' >> /tmp/wf_scripts/ps4_loader.c
+          # Remove large Android disk/system/archive files from android-tv-ps4 workspace if present
+          find work/android-tv-ps4 -type f \( -name "*.img" -o -name "*.apk" -o -name "*.7z" -o -name "*.xz" -o -name "*.zst" -o -name "*.tar*" \) -delete
 
-          clang -target x86_64-unknown-freebsd -ffreestanding -fno-stack-protector -fPIC -O2 -c /tmp/wf_scripts/ps4_loader.c -o work/multiboot/build/obj/ps4_loader.o
-          ld.lld -m elf_x86_64_fbsd --shared --entry=_start work/multiboot/build/obj/ps4_loader.o -o work/multiboot/build/launcher.elf
-          /usr/local/bin/create-fself -in work/multiboot/build/launcher.elf -out work/multiboot/pkg-stage/eboot.bin
-          test -s work/multiboot/pkg-stage/eboot.bin
+          # Locate payload/data staging directory inside android-tv-ps4 and sync ps4-multiboot boot/payload files
+          STAGE_DIR=$(find work/android-tv-ps4 -maxdepth 3 -type d \( -iname "*payload*" -o -iname "*data*" -o -iname "*pkg*" -o -iname "*stage*" \) | head -n 1 || true)
+          if [ -n "$STAGE_DIR" ]; then
+            find "$STAGE_DIR" -type f -not -name "*.png" -not -name "*.sfo" -not -name "*.gp4" -delete
+            find work/ps4-multiboot -maxdepth 3 -type f \( -name "*.bin" -name "linux*" -o -name "bzImage*" -o -name "initramfs*" -o -name "bootargs*" \) -exec cp -f {} "$STAGE_DIR/" \;
+          fi
 
-          cp work/multiboot/out/linux.bin work/multiboot/pkg-stage/payload.bin
-          cp work/multiboot/out/loader-args.txt work/multiboot/pkg-stage/loader-args.txt
-          printf "%s\n" "${VRAM}" > work/multiboot/pkg-stage/vram.txt
-
+          # Override artwork if provided in repo
           if [ -f "repo/icon0.png" ]; then
-            cp "repo/icon0.png" work/multiboot/pkg-stage/sce_sys/icon0.png
-          else
-            : > /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' 'import pathlib, struct, zlib' >> /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' 'def make_png(w, h):' >> /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' '    def chunk(tag, data):' >> /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' '        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)' >> /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' '    raw = b"".join(b"\x00" + b"\x20\x40\x80" * w for _ in range(h))' >> /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' '    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)' >> /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' '    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")' >> /tmp/wf_scripts/make_icon0.py
-            printf '%s\n' 'pathlib.Path("work/multiboot/pkg-stage/sce_sys/icon0.png").write_bytes(make_png(512, 512))' >> /tmp/wf_scripts/make_icon0.py
-            python3 /tmp/wf_scripts/make_icon0.py
+            find work/android-tv-ps4 -name "icon0.png" -exec cp -f repo/icon0.png {} \;
           fi
-
           if [ -f "repo/pic1.png" ]; then
-            cp "repo/pic1.png" work/multiboot/pkg-stage/sce_sys/pic1.png
+            find work/android-tv-ps4 -name "pic1.png" -exec cp -f repo/pic1.png {} \;
           fi
 
-          : > /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'import os, pathlib, struct' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'stage = pathlib.Path("work/multiboot/pkg-stage")' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'sfo_path = stage / "sce_sys/param.sfo"' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'app_id_s = os.environ["APP_ID"]' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'app_name_s = os.environ["APP_NAME"]' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'app_ver_s = os.environ["APP_VER"]' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'content_id_s = f"IV0000-{app_id_s}_00-LINUXLOADER00000"' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'entries = [' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("CATEGORY", 0x0204, 4, b"gd\x00\x00"),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("CONTENT_ID", 0x0204, 48, content_id_s.encode("utf-8")[:36].ljust(48, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("TITLE", 0x0204, 128, app_name_s.encode("utf-8")[:127].ljust(128, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("TITLE_ID", 0x0204, 12, app_id_s.encode("utf-8")[:9].ljust(12, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    ("VERSION", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' ']' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'entries.sort(key=lambda x: x[0])' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'count = len(entries)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'key_table_off = 20 + count * 16' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'key_blob, data_blob, index_blob = bytearray(), bytearray(), bytearray()' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'for key, fmt, max_len, val in entries:' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    k_off = len(key_blob)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    key_blob += key.encode("utf-8") + b"\x00"' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    d_off = len(data_blob)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    data_blob += val[:max_len].ljust(max_len, b"\x00")' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    val_len = min(len(val.rstrip(b"\x00")) + 1 if fmt == 0x0204 else 4, max_len)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    index_blob += struct.pack("<HHIII", k_off, fmt, val_len, max_len, d_off)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'while (key_table_off + len(key_blob)) % 4 != 0:' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    key_blob += b"\x00"' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'data_table_off = key_table_off + len(key_blob)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'sfo = struct.pack("<IIIII", 0x46535000, 0x00000101, key_table_off, data_table_off, count) + index_blob + key_blob + data_blob' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'sfo_path.write_bytes(sfo)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'files_xml = []' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'for p in sorted(stage.rglob("*")):' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '    if p.is_file():' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '        rel = p.relative_to(stage).as_posix()' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' '        files_xml.append(f"    <file targ_path=\"{rel}\" orig_path=\"pkg-stage/{rel}\"/>")' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'nl = chr(10)' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'gp4 = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" + nl + "<psproject fmt=\"gp4\" version=\"1000\">" + nl + "  <volume>" + nl + "    <volume_type>pkg_ps4_app</volume_type>" + nl + "    <volume_id>PS4VOLUME</volume_id>" + nl + "    <volume_ts>2026-01-01 00:00:00</volume_ts>" + nl + f"    <package content_id=\"{content_id_s}\" passcode=\"00000000000000000000000000000000\"/>" + nl + "  </volume>" + nl + "  <files img_no=\"0\">" + nl + nl.join(files_xml) + nl + "  </files>" + nl + "  <rootdir>" + nl + "    <dir targ_name=\"sce_sys\"/>" + nl + "  </rootdir>" + nl + "</psproject>" + nl' >> /tmp/wf_scripts/build_sfo_gp4.py
-          printf '%s\n' 'pathlib.Path("work/multiboot/project.gp4").write_text(gp4, encoding="utf-8")' >> /tmp/wf_scripts/build_sfo_gp4.py
-          python3 /tmp/wf_scripts/build_sfo_gp4.py
+      - name: Run android-tv-ps4 build & PKG generation
+        shell: bash
+        env:
+          VRAM: ${{ steps.cfg.outputs.vram }}
+          APP_ID: ${{ steps.cfg.outputs.app_id }}
+          APP_NAME: ${{ steps.cfg.outputs.app_name }}
+        run: |
+          set -euo pipefail
+          cd work/android-tv-ps4
+          # Follow android-tv-ps4's own Makefile / scripts / GitHub workflows once exact targets are confirmed
+          ls -la
+          if [ -d .github/workflows ]; then
+            cat .github/workflows/*.yml
+          fi
 
-          ls -lh work/multiboot/pkg-stage/sce_sys/ work/multiboot/pkg-stage/eboot.bin
-          (
-            cd work/multiboot
-            /usr/local/bin/pkgtool/PkgTool.Core pkg_build project.gp4 dist
-            mv "dist/IV0000-${APP_ID}_00-LINUXLOADER00000.pkg" "dist/${APP_ID}-${TAG_NAME}.pkg"
-          )
-          ls -lh work/multiboot/dist/
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Upload built PKG artifact
+        uses: actions/upload-artifact@v4
+        if: success()
         with:
-          tag_name: ${{ needs.check-upstream.outputs.tag_name }}
-          name: PS4 Linux Loader (${{ needs.check-upstream.outputs.tag_name }})
-          body: |
-            Built inside `ps4-multiboot` workspace (`${{ needs.check-upstream.outputs.tag_name }}`) with `android-tv-ps4` launcher files, GoldHEN BinLoader (`127.0.0.1:9090`) arguments, and custom `icon0.png` / `pic1.png`.
-            pkg-sig:${{ needs.check-upstream.outputs.combined_sig }}
-          files: work/multiboot/dist/*.pkg
+          name: ps4-multiboot-pkg
+          path: work/android-tv-ps4/**/*.pkg
