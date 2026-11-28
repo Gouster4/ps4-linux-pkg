@@ -186,7 +186,7 @@ jobs:
           git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
           (
             cd /tmp/create-fself
-            go build -o /usr/local/bin/create-fself .
+            GO111MODULE=off go build -o /usr/local/bin/create-fself .
           )
           chmod +x /usr/local/bin/create-fself
           /usr/local/bin/create-fself --help || true
