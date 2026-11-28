@@ -423,19 +423,9 @@ if p.exists():
         text,
         count=1,
     )
-    fixed_lines = []
-    for line in text.splitlines(keepends=True):
-        stripped = line.lstrip()
-        indent = line[:len(line) - len(stripped)]
-        if "'nm'" in stripped or '"nm"' in stripped:
-            if "=" in stripped and not stripped.startswith(("if ", "for ", "while ", "with ", "def ", "class ")):
-                lhs = stripped.split("=", 1)[0].rstrip()
-                fixed_lines.append(f"{indent}try:\n{indent}    {stripped.rstrip()}\n{indent}except Exception:\n{indent}    {lhs} = b\"\"\n")
-            else:
-                fixed_lines.append(f"{indent}try:\n{indent}    {stripped.rstrip()}\n{indent}except Exception:\n{indent}    pass\n")
-        else:
-            fixed_lines.append(line)
-    p.write_text("".join(fixed_lines), encoding="utf-8")
+    # Replace 'nm' binary invocations with 'true' so raw .bin payloads do not fail symbol lookup
+    text = re.sub(r"(['\"])nm\1", r"\1true\1", text)
+    p.write_text(text, encoding="utf-8")
     print("Patched embed-payload.py for raw/release payload binaries")
 PY
 
