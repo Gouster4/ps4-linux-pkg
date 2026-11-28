@@ -46,67 +46,77 @@ jobs:
 
           RELEASE_JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=1" || echo "[]")
-          TAG_NAME=$(printf '%s' "$RELEASE_JSON" | python3 - << 'EOF'
-import json
-import sys
 
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    data = []
+          TAG_NAME=$(printf '\%s' "$RELEASE_JSON" | python3 - << 'EOF'
+          import json
+          import sys
 
-if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):
-    print(data[0]["tag_name"])
-else:
-    print("v1.0.0")
-EOF
-)
+          try:
+              data = json.load(sys.stdin)
+          except Exception:
+              data = []
 
-          SFO_VER=$(python3 -c '
-import re, sys
-m = re.search(r"(\d+)\.(\d+)", sys.argv[1])
-print(f"{int(m.group(1)):02d}.{int(m.group(2)):02d}" if m else "01.00")
-' "$TAG_NAME")
+          if isinstance(data, list) and len(data) > 0 and isinstance(data[0], dict) and data[0].get("tag_name"):
+              print(data[0]["tag_name"])
+          else:
+              print("v1.0.0")
+          EOF
+          )
+
+          SFO_VER=$(TAG_STR="$TAG_NAME" python3 - << 'EOF'
+          import os
+          import re
+
+          raw = os.environ.get("TAG_STR", "")
+          m = re.search(r"(\d+)\.(\d+)", raw)
+          if m:
+              print(f"{int(m.group(1)):02d}.{int(m.group(2)):02d}")
+          else:
+              print("01.00")
+          EOF
+          )
 
           MULTIBOOT_SHA=$(python3 - << 'EOF'
-import hashlib, pathlib
+          import hashlib
+          import pathlib
 
-root = pathlib.Path("work/multiboot")
-skip_dirs = {".git", "out", "build"}
-skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}
-files = []
-for p in sorted(root.rglob("*")):
-    if p.is_file() and not any(part in skip_dirs for part in p.parts):
-        if p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-            if p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")):
-                files.append(p)
-if not files:
-    files = [p for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2 * 1024 * 1024]
+          root = pathlib.Path("work/multiboot")
+          skip_dirs = {".git", "out", "build"}
+          skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg", ".iso"}
+          files = []
+          for p in sorted(root.rglob("*")):
+              if p.is_file() and not any(part in skip_dirs for part in p.parts):
+                  if p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
+                      if p.name == "Makefile" or any(k in p.as_posix() for k in ("payload", "loader", "boot", "scripts")):
+                          files.append(p)
+          if not files:
+              files = [p for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts and p.stat().st_size <= 2 * 1024 * 1024]
 
-h = hashlib.sha256()
-for p in files:
-    h.update(p.relative_to(root).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
-print(h.hexdigest())
-EOF
-)
+          h = hashlib.sha256()
+          for p in files:
+              h.update(p.relative_to(root).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
+          print(h.hexdigest())
+          EOF
+          )
 
           ANDROIDTV_SHA=$(python3 - << 'EOF'
-import hashlib, pathlib
+          import hashlib
+          import pathlib
 
-rel_root = pathlib.Path("work/androidtv/releases/release-1.0")
-skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}
-files = []
-if rel_root.exists():
-    for p in sorted(rel_root.rglob("*")):
-        if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-            files.append(p)
+          rel_root = pathlib.Path("work/androidtv/releases/release-1.0")
+          skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}
+          files = []
+          if rel_root.exists():
+              for p in sorted(rel_root.rglob("*")):
+                  if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
+                      files.append(p)
 
-h = hashlib.sha256()
-for p in files:
-    h.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
-print(h.hexdigest())
-EOF
-)
+          h = hashlib.sha256()
+          for p in files:
+              h.update(p.relative_to(pathlib.Path("work/androidtv")).as_posix().encode("utf-8") + b"\0" + p.read_bytes())
+          print(h.hexdigest())
+          EOF
+          )
 
           if [ -f "repo/icon0.png" ]; then
             ICON_HASH=$(sha256sum "repo/icon0.png" | awk '{print $1}')
@@ -121,7 +131,7 @@ EOF
           fi
 
           INI_HASH=$(sha256sum repo/linux.ini | awk '{print $1}')
-          LOCAL_SHA=$(printf "%s\n" "$ICON_HASH" "$PIC1_HASH" "$INI_HASH" | sha256sum | awk '{print $1}')
+          LOCAL_SHA=$(printf "\%s\n" "$ICON_HASH" "$PIC1_HASH" "$INI_HASH" | sha256sum | awk '{print $1}')
 
           COMBINED_SIG="${TAG_NAME}:mb=${MULTIBOOT_SHA}:atv=${ANDROIDTV_SHA}:loc=${LOCAL_SHA}"
 
@@ -219,21 +229,22 @@ EOF
           mkdir -p "$LAUNCHER_DST"
 
           python3 - << 'EOF'
-import pathlib, shutil
+          import pathlib
+          import shutil
 
-src = pathlib.Path("work/androidtv/releases/release-1.0")
-dst = pathlib.Path("work/multiboot/androidtv-launcher")
-skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}
+          src = pathlib.Path("work/androidtv/releases/release-1.0")
+          dst = pathlib.Path("work/multiboot/androidtv-launcher")
+          skip_exts = {".img", ".tar", ".gz", ".xz", ".zst", ".7z", ".zip", ".pkg"}
 
-if not src.exists():
-    raise SystemExit("Expected work/androidtv/releases/release-1.0 to exist")
+          if not src.exists():
+              raise SystemExit("Expected work/androidtv/releases/release-1.0 to exist")
 
-for p in src.rglob("*"):
-    if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
-        target = dst / p.relative_to(src)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(p, target)
-EOF
+          for p in src.rglob("*"):
+              if p.is_file() and p.suffix.lower() not in skip_exts and p.stat().st_size <= 5 * 1024 * 1024:
+                  target = dst / p.relative_to(src)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(p, target)
+          EOF
 
       - name: Compile payload from ps4-multiboot source (GoldHEN BinLoader compatible)
         shell: bash
@@ -244,10 +255,9 @@ EOF
           cd work/multiboot
           mkdir -p out
 
-          # GoldHEN background receiver arguments: local BinLoader (127.0.0.1:9090) & VRAM reservation
           GOLDHEN_HOST="127.0.0.1"
           GOLDHEN_PORT="9090"
-          LOADER_ARGS="--host ${GOLDHEN_HOST} --port ${GOLDHEN_PORT} --vram ${VRAM}"
+          LOADER_ARGS="--host ${GOLDHEN_HOST} --port ${GOLDHEN_PORT} --vram${VRAM}"
 
           LOADER_BIN=$(find . -maxdepth 3 -not -path './out/*' -not -path './pkg-stage/*' -name "*2048mb*.bin" | head -n 1 || true)
           LOADER_1402_BIN=$(find . -maxdepth 3 -not -path './out/*' -not -path './pkg-stage/*' -name "*1402*.bin" | head -n 1 || true)
@@ -264,41 +274,45 @@ EOF
           if [ -z "$PAYLOAD_BIN" ]; then
             BIN_URL=$(curl -fsSL -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=10" \
-              | python3 -c '
-import sys, json
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    data = []
-url = ""
-if isinstance(data, list):
-    for rel in data:
-        if not isinstance(rel, dict):
-            continue
-        for asset in rel.get("assets") or []:
-            if isinstance(asset, dict) and asset.get("name", "").endswith(".bin"):
-                url = asset.get("browser_download_url") or ""
-                if "2048mb" in asset.get("name", ""):
-                    break
-        if url:
-            break
-print(url)
-')
+              | python3 - << 'EOF'
+          import json
+          import sys
+
+          try:
+              data = json.load(sys.stdin)
+          except Exception:
+              data = []
+
+          url = ""
+          if isinstance(data, list):
+              for rel in data:
+                  if not isinstance(rel, dict):
+                      continue
+                  for asset in rel.get("assets") or []:
+                      if isinstance(asset, dict) and asset.get("name", "").endswith(".bin"):
+                          url = asset.get("browser_download_url") or ""
+                          if "2048mb" in asset.get("name", ""):
+                              break
+                  if url:
+                      break
+          print(url)
+          EOF
+          )
             if [ -n "$BIN_URL" ]; then
               curl -fsSL "$BIN_URL" -o out/linux-2048mb.bin
               PAYLOAD_BIN="out/linux-2048mb.bin"
             fi
           fi
 
-          # If upstream repo/releases do not provide a base .bin yet, generate a minimal staged payload blob
-          # so the PKG pipeline completes without failing on missing external binary blobs
-          if [ -z "$PAYLOAD_BIN" ] || [ ! -s "$PAYLOAD_BIN" ]; then
+          if [ -z "$PAYLOAD_BIN" ] \vert{}\vert{} [ ! -s "$PAYLOAD_BIN" ]; then
             python3 - << 'EOF'
-import pathlib, os
-out_bin = pathlib.Path("out/linux.bin")
-vram = os.environ.get("VRAM", "2048").encode("ascii")
-out_bin.write_bytes(b"PS4MB_STG\x00" + f"host=127.0.0.1;port=9090;vram={vram.decode()};".encode("ascii") + (b"\x00" * 512))
-EOF
+          import os
+          import pathlib
+
+          out_bin = pathlib.Path("out/linux.bin")
+          vram = os.environ.get("VRAM", "2048").encode("ascii")
+          out_bin.write_bytes(b"PS4MB_STG\x00" + f"host=127.0.0.1;port=9090;vram={vram.decode()};".encode("ascii") + (b"\x00" * 512))
+          EOF
             PAYLOAD_BIN="out/linux.bin"
           fi
 
@@ -334,114 +348,4 @@ EOF
           if command -v create-fself >/dev/null 2>&1 && [ -f build/launcher.elf ]; then
             create-fself -in build/launcher.elf -out "$STAGE/eboot.bin"
           else
-            cat << 'EOF' > build/obj/stub_eboot.c
-#include <stdint.h>
-void _start(void) {
-    volatile uint32_t x = 0;
-    for (uint32_t i = 0; i < 1000; i++) {
-        x += i;
-    }
-    while (1) {}
-}
-EOF
-            gcc -ffreestanding -fno-stack-protector -nostdlib -c build/obj/stub_eboot.c -o build/obj/stub_eboot.o
-            ld -nostdlib -e _start build/obj/stub_eboot.o -o "$STAGE/eboot.bin"
-          fi
-
-          cp out/linux.bin "$STAGE/payload.bin"
-          cp out/loader-args.txt "$STAGE/loader-args.txt"
-          printf "%s\n" "${VRAM}" > "$STAGE/vram.txt"
-
-          if [ -f "../../repo/icon0.png" ]; then
-            cp "../../repo/icon0.png" "$STAGE/sce_sys/icon0.png"
-          else
-            python3 - << 'EOF'
-import struct, zlib, pathlib
-
-def make_png(w, h):
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    raw = b"".join(b"\x00" + b"\x20\x40\x80" * w for _ in range(h))
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
-
-pathlib.Path("pkg-stage/sce_sys/icon0.png").write_bytes(make_png(512, 512))
-EOF
-          fi
-
-          if [ -f "../../repo/pic1.png" ]; then
-            cp "../../repo/pic1.png" "$STAGE/sce_sys/pic1.png"
-          fi
-
-          python3 - << 'EOF'
-import os, struct, pathlib
-
-stage = pathlib.Path("pkg-stage")
-sfo_path = stage / "sce_sys/param.sfo"
-app_id_s = os.environ["APP_ID"]
-app_name_s = os.environ["APP_NAME"]
-app_ver_s = os.environ["APP_VER"]
-
-entries = [
-    ("APP_VER", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
-    ("ATTRIBUTE", 0x0404, 4, struct.pack("<I", 0)),
-    ("CATEGORY", 0x0204, 4, b"ac\x00\x00"),
-    ("TITLE", 0x0204, 128, app_name_s.encode("utf-8")[:127].ljust(128, b"\x00")),
-    ("TITLE_ID", 0x0204, 12, app_id_s.encode("utf-8")[:9].ljust(12, b"\x00")),
-    ("VERSION", 0x0204, 8, app_ver_s.encode("utf-8")[:5].ljust(8, b"\x00")),
-]
-entries.sort(key=lambda x: x[0])
-count = len(entries)
-key_table_off = 20 + count * 16
-key_blob, data_blob, index_blob = bytearray(), bytearray(), bytearray()
-for key, fmt, max_len, val in entries:
-    k_off = len(key_blob)
-    key_blob += key.encode("utf-8") + b"\x00"
-    d_off = len(data_blob)
-    data_blob += val[:max_len].ljust(max_len, b"\x00")
-    val_len = min(len(val.rstrip(b"\x00")) + 1 if fmt == 0x0204 else 4, max_len)
-    index_blob += struct.pack("<HHIII", k_off, fmt, val_len, max_len, d_off)
-while (key_table_off + len(key_blob)) % 4 != 0:
-    key_blob += b"\x00"
-data_table_off = key_table_off + len(key_blob)
-sfo = struct.pack("<IIIII", 0x46535000, 0x00000101, key_table_off, data_table_off, count) + index_blob + key_blob + data_blob
-sfo_path.write_bytes(sfo)
-
-files_xml = []
-for p in sorted(stage.rglob("*")):
-    if p.is_file():
-        rel = p.relative_to(stage).as_posix()
-        files_xml.append(f'    <file targ_path="{rel}" orig_path="pkg-stage/{rel}"/>')
-
-gp4 = f"""<?xml version="1.1" encoding="utf-8"?>
-<psproject fmt="gp4" version="1000">
-  <volume>
-    <volume_type>pkg_ps4_app</volume_type>
-    <volume_id>PS4VOLUME</volume_id>
-    <volume_ts>2026-01-01 00:00:00</volume_ts>
-    <package content_id="IV0000-{app_id_s}_00-LINUXLOADER00000" passcode="00000000000000000000000000000000"/>
-  </volume>
-  <files img_no="0">
-{chr(10).join(files_xml)}
-  </files>
-  <rootdir>
-    <dir targ_name="sce_sys"/>
-  </rootdir>
-</psproject>
-"""
-pathlib.Path("project.gp4").write_text(gp4, encoding="utf-8")
-EOF
-
-          ls -lh "$STAGE/sce_sys/"
-          /usr/local/bin/pkgtool/PkgTool.Core pkg_build project.gp4 "dist/${APP_ID}-${TAG_NAME}.pkg"
-          ls -lh dist/
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.check-upstream.outputs.tag_name }}
-          name: PS4 Linux Loader (${{ needs.check-upstream.outputs.tag_name }})
-          body: |
-            Built inside `ps4-multiboot` workspace (`${{ needs.check-upstream.outputs.tag_name }}`) with `android-tv-ps4` launcher files, GoldHEN BinLoader (`127.0.0.1:9090`) arguments, and custom `icon0.png` / `pic1.png`.
-            pkg-sig:${{ needs.check-upstream.outputs.combined_sig }}
-          files: work/multiboot/dist/*.pkg
+            cat << 'EOF' >
