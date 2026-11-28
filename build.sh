@@ -8,7 +8,6 @@ SDK_URL="${SDK_URL:-}"
 GH_TOKEN="${GH_TOKEN:-}"
 LOADER="${LOADER:-}"
 LOADER_1402="${LOADER_1402:-}"
-MB_BOOTARGS_URL="${MB_BOOTARGS_URL:-https://raw.githubusercontent.com/blue0x1/ps4-multiboot/main/bootargs.txt}"
 
 MB_DIR="${WORK_DIR}/ps4-multiboot"
 MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
@@ -295,7 +294,7 @@ for r in rels:
             krn_u, krn_n = url, name
         elif ("initramfs" in name) and not ini_u:
             ini_u, ini_n = url, name
-        elif name == "bootargs.txt" and not bargs_u:
+        elif ("bootargs" in name.lower()) and not bargs_u:
             bargs_u, bargs_n = url, name
 for k, v in [
     ("MB_LDR_NAME", base_n), ("MB_LDR_URL", base_u),
@@ -380,7 +379,7 @@ PY
   fi
 fi
 
-# --- 6. Prepare android-tv-ps4 scripts, paths, title ID & stubs ---
+# --- 6. Bypass checks & rewrite paths/title ID in android-tv-ps4 ---
 bypass_build_checks() {
   python3 - "${ATV_REL}" <<'PY'
 import pathlib, re, sys
@@ -497,7 +496,6 @@ for fw, blob in images:
 PY
 fi
 
-# Combine all per-FW kexec.elf binaries into a multi-section ELF loader artifact
 MULTI_ELF="${KEXEC_OUT_DIR}/kexec-all-fw.elf"
 mapfile -t FW_ELFS < <(find "${KEXEC_OUT_DIR}/kexec" -name "kexec.elf" -type f | sort)
 if [ "${#FW_ELFS[@]}" -gt 0 ]; then
@@ -518,32 +516,65 @@ if [ "${#FW_ELFS[@]}" -gt 0 ]; then
   echo "Built multi-firmware ELF loader (${#FW_ELFS[@]} firmwares): ${MULTI_ELF}"
 fi
 
-# --- 8. Patch: Fetch multiboot bootargs.txt, apply .ini VRAM, and add default->PKG fallback in boot-payload.c ---
+# --- 8. Patch: Load bootargs from ps4-multiboot releases, apply .ini VRAM, and add fallback in boot-payload.c ---
 patch_bootargs_and_payload() {
   local bootargs_out="${ASSETS_DIR}/bootargs.txt"
   local payload_c="${ATV_REL}/source/boot-payload.c"
   local payload_json="${WORK_DIR}/package/payload-build.json"
 
-  python3 - "${MB_BOOTARGS_URL}" "${bootargs_out}" "${VRAM}" "${PKG_INSTALL_DIR}" "${payload_c}" "${payload_json}" <<'PY'
+  python3 - "${MB_DL_DIR}" "${TMP_SCRIPTS}/mb_releases.json" "${bootargs_out}" "${VRAM}" "${PKG_INSTALL_DIR}" "${payload_c}" "${payload_json}" "${GH_TOKEN:-}" <<'PY'
 import hashlib, json, pathlib, re, sys, urllib.request
 
-url, out_str, vram_str, pkg_dir, payload_c_str, payload_json_str = sys.argv[1:]
+dl_dir_str, rel_json_str, out_str, vram_str, pkg_dir, payload_c_str, payload_json_str, gh_token = sys.argv[1:]
+dl_dir = pathlib.Path(dl_dir_str)
+rel_json = pathlib.Path(rel_json_str)
 vram = int(vram_str)
 out_path = pathlib.Path(out_str)
 payload_c = pathlib.Path(payload_c_str)
 payload_json = pathlib.Path(payload_json_str)
 
+def load_releases():
+    if rel_json.exists():
+        try:
+            data = json.loads(rel_json.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                return data
+        except Exception:
+            pass
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Mozilla/5.0"}
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+    req = urllib.request.Request("https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=20", headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
 raw_text = ""
-try:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+for cand in sorted(dl_dir.glob("*bootargs*")):
+    if cand.is_file() and cand.stat().st_size > 0:
+        raw_text = cand.read_text(encoding="utf-8", errors="replace")
+        print(f"Loaded bootargs from release download: {cand}")
+        break
+
+if not raw_text:
+    rels = load_releases()
+    asset_url = ""
+    asset_name = ""
+    for r in (rels if isinstance(rels, list) else []):
+        for a in (r.get("assets") or []):
+            name = a.get("name", "")
+            url = a.get("browser_download_url", "")
+            if name and url and ("bootargs" in name.lower()):
+                asset_name, asset_url = name, url
+                break
+        if asset_url:
+            break
+    if not asset_url:
+        raise RuntimeError("Could not find a bootargs asset in blue0x1/ps4-multiboot releases")
+    req = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         raw_text = resp.read().decode("utf-8", errors="replace")
-except Exception as exc:
-    if out_path.exists():
-        raw_text = out_path.read_text(encoding="utf-8", errors="replace")
-        print(f"Warning: could not fetch {url} ({exc}); using existing {out_path}")
-    else:
-        raise RuntimeError(f"Failed to fetch {url}: {exc}") from exc
+    (dl_dir / asset_name).write_text(raw_text, encoding="utf-8")
+    print(f"Downloaded release bootargs asset ({asset_name}) -> {dl_dir / asset_name}")
 
 line = re.sub(r"[\r\n]+", " ", raw_text)
 line = re.sub(r"\s+", " ", line).strip()
