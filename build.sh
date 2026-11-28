@@ -484,20 +484,23 @@ python3 "${ATV_REL}/prepare-build.py" \
   --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
   --output "${WORK_DIR}/prepared"
 
-if [ -d "${LOADER_SRC_DIR}" ]; then
-  echo "Building loader from ${LOADER_SRC_DIR}..."
-  if [ -f "${LOADER_SRC_DIR}/Makefile" ]; then
-    make -C "${LOADER_SRC_DIR}" \
-      OO_PS4_TOOLCHAIN="${OO_PS4_TOOLCHAIN}" \
-      PS4SDK="${WORK_DIR}/ps4-payload-sdk" \
-      LIBJBC="${WORK_DIR}/libjbc" || true
-  fi
+if [ ! -f "${LOADER_SRC_DIR}/Makefile" ]; then
+  echo "Error: Makefile not found in ${LOADER_SRC_DIR}"
+  exit 1
 fi
 
-BUILT_ELF=$(find "${LOADER_SRC_DIR}" "${WORK_DIR}/prepared" -maxdepth 3 -name "*.elf" -type f 2>/dev/null | head -n 1 || true)
+echo "Building loader from ${LOADER_SRC_DIR}..."
+make -C "${LOADER_SRC_DIR}" \
+  OO_PS4_TOOLCHAIN="${OO_PS4_TOOLCHAIN}" \
+  PS4SDK="${WORK_DIR}/ps4-payload-sdk" \
+  PS4PAYLOADSDK="${WORK_DIR}/ps4-payload-sdk" \
+  PS4_PAYLOAD_SDK="${WORK_DIR}/ps4-payload-sdk" \
+  LIBJBC="${WORK_DIR}/libjbc"
+
+BUILT_ELF=$(find "${LOADER_SRC_DIR}" -maxdepth 3 -name "*.elf" -type f 2>/dev/null | head -n 1 || true)
 if [ -z "${BUILT_ELF}" ] || [ ! -f "${BUILT_ELF}" ]; then
-  echo "Error: Could not find or build an ELF in ${LOADER_SRC_DIR}."
-  ls -la "${LOADER_SRC_DIR}" 2>/dev/null || true
+  echo "Error: make succeeded in ${LOADER_SRC_DIR}, but no .elf file was produced."
+  ls -la "${LOADER_SRC_DIR}"
   exit 1
 fi
 
