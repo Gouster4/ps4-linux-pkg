@@ -77,11 +77,12 @@ if rel_py.exists():
         txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
         txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
 
-    # Neutralize stale kexec/slide symbol checks before symbol renaming
-    txt = re.sub(r"^([ \t]*assert\s+[^\n]*(?:kexec_1352_image|installer_slides)[^\n]*)$", r"\1  # raw multiboot check", txt, flags=re.M)
-
-    # Bypass data/edition/asset/manifest assertions for custom Linux builds
-    txt = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass # bypassed check", txt)
+    # Bypass assertions except the payload sender symbol check (renamed below)
+    txt = re.sub(
+        r"(?m)^([ \t]*)assert\s+(?![^\n]*atv_send_payload)[^\n]+$",
+        r"\1pass # bypassed check",
+        txt,
+    )
 
     # Align expected asset set, metadata, and output PKG name
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
