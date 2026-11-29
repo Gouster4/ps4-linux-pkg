@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+import pathlib, re, sys
+
+rel = pathlib.Path(sys.argv[1])
+app_id, content_id, app_name = sys.argv[2:5]
+has_baikal = sys.argv[5] == "1"
+
+prep_py = rel / "prepare-build.py"
+if prep_py.exists():
+    ptxt = prep_py.read_text(encoding="utf-8")
+    ptxt = re.sub(r"'CONTENT_ID'\s*:\s*'[^']*'", f"'CONTENT_ID':'{content_id}'", ptxt)
+    ptxt = re.sub(r"'TITLE_ID'\s*:\s*'[^']*'", f"'TITLE_ID':'{app_id}'", ptxt)
+    ptxt = re.sub(r"'TITLE'\s*:\s*'[^']*'", f"'TITLE':'{app_name}'", ptxt)
+    prep_py.write_text(ptxt, encoding="utf-8")
+
+rel_py = rel / "build-release.py"
+if rel_py.exists():
+    txt = rel_py.read_text(encoding="utf-8")
+    txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
+    if has_baikal:
+        assets_tuple = "{'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
+    else:
+        assets_tuple = "{'data-gib.txt','bzImage','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
+        txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "'bzImage',", txt)
+        txt = re.sub(r",\s*([\]\)\}])", r"\1", txt)
+    txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
+    txt = re.sub(
+        r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
+        "pass  # custom multiboot initramfs",
+        txt,
+    )
+    txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
+    txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
+    rel_py.write_text(txt, encoding="utf-8")
+
+if not has_baikal:
+    for code_file in rel.rglob("*"):
+        if code_file.is_file() and code_file.suffix in {".c", ".h", ".py", ".sh"} and code_file.name != "build-release.py":
+            ctext = code_file.read_text(encoding="utf-8", errors="ignore")
+            if "bzImage-baikal" in ctext:
+                code_file.write_text(ctext.replace("bzImage-baikal", "bzImage"), encoding="utf-8")
