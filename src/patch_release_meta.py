@@ -13,6 +13,7 @@ default_assets = [
     "bootargs.txt",
     "vram.txt",
     "linux.elf",
+    "multiboot.bin",
     "ps4-mesa.tar.xz",
 ]
 if has_baikal:
@@ -26,6 +27,9 @@ if manifest_path and manifest_path.is_file():
             asset_names = [str(x) for x in mdata["staged_assets"]]
     except Exception:
         pass
+
+if "multiboot.bin" not in asset_names:
+    asset_names.append("multiboot.bin")
 
 if not has_baikal:
     asset_names = [x for x in asset_names if x != "bzImage-baikal"]
@@ -48,8 +52,8 @@ rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
 
-    # Remove kexec/embed helper subprocess invocations for raw multiboot builds
-    txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
+    # Remove kexec helper subprocess invocation for raw multiboot builds,
+    # while keeping build-payload.py active so MB_BIN_SRC is embedded.
     txt = re.sub(r"[^\n]*build-kexec\.py[^\n]*\n", "", txt)
 
     # Guard optional build JSON files when building raw multiboot payloads
