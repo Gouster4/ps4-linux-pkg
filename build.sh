@@ -810,7 +810,8 @@ if rel_py.exists():
         assets_tuple = "{'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
     else:
         assets_tuple = "{'data-gib.txt','bzImage','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
-        txt = re.sub(r"[^\n]*bzImage-baikal[^\n]*\n", "", txt)
+        txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "'bzImage',", txt)
+        txt = re.sub(r",\s*([\]\)\}])", r"\1", txt)
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
     txt = re.sub(
         r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
