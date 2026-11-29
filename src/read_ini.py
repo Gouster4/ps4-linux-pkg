@@ -14,17 +14,17 @@ for raw_line in cfg_path.read_text(encoding="utf-8", errors="replace").splitline
         continue
     key, val = line.split("=", 1)
     key = key.strip().lower()
-    val = val.strip().strip('"').strip("'")
+    val = val.strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1]
     if key and key not in kv:
         kv[key] = val
 
 raw_id = kv.get("id", "")
-vram = kv.get("vram", "")
 app_name = kv.get("name", "")
 content_id = kv.get("content_id", "")
+bootargs = kv.get("bootargs", "")
 
-if not vram:
-    sys.exit(f"Error: vram is missing in {cfg_path}")
 if not raw_id:
     sys.exit(f"Error: id is missing in {cfg_path}")
 if not app_name:
@@ -52,7 +52,7 @@ for k, v in [
     ("APP_ID", app_id),
     ("CONTENT_ID", content_id),
     ("APP_NAME", app_name),
-    ("VRAM", vram),
+    ("BOOTARGS", bootargs),
     ("PKG_INSTALL_DIR", pkg_install_dir),
     ("MB_BOOT_PARENT", mb_boot_parent),
     ("MB_HOME_DIR", mb_home_dir),
@@ -60,5 +60,5 @@ for k, v in [
     print(f"{k}={shlex.quote(v)}")
 
 print(
-    f"echo {shlex.quote(f'Config: id={app_id}, content_id={content_id}, name={app_name}, vram={vram}, pkg_dir={pkg_install_dir}, boot_parent={mb_boot_parent}, home_dir={mb_home_dir}')}"
+    f"echo {shlex.quote(f'Config: id={app_id}, content_id={content_id}, name={app_name}, pkg_dir={pkg_install_dir}, boot_parent={mb_boot_parent}, home_dir={mb_home_dir}')}"
 )
