@@ -48,6 +48,17 @@ if prep_py.exists():
     ptxt = ptxt.replace("Android TV", app_name)
     prep_py.write_text(ptxt, encoding="utf-8")
 
+embed_py = rel / "embed-payload.py"
+if embed_py.exists():
+    embed_py.write_text(
+        "#!/usr/bin/env python3\n"
+        "import pathlib, sys\n"
+        "if len(sys.argv) >= 3:\n"
+        "    pathlib.Path(sys.argv[2]).write_text("
+        "'static const unsigned char local_payload_image[] = {0};\\n', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+
 rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
