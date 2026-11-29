@@ -1,9 +1,28 @@
 #!/usr/bin/env python3
-import pathlib, re, sys
+import json, pathlib, re, sys
 
 rel = pathlib.Path(sys.argv[1])
 app_id, content_id, app_name = sys.argv[2:5]
 has_baikal = sys.argv[5] == "1"
+manifest_path = pathlib.Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else None
+
+default_assets = ["data-gib.txt", "bzImage", "initramfs.cpio.xz", "bootargs.txt", "vram.txt", "linux.elf", "ps4-mesa.tar.xz"]
+if has_baikal:
+    default_assets.insert(2, "bzImage-baikal")
+
+asset_names = list(default_assets)
+if manifest_path and manifest_path.is_file():
+    try:
+        mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(mdata.get("staged_assets"), list) and mdata["staged_assets"]:
+            asset_names = [str(x) for x in mdata["staged_assets"]]
+    except Exception:
+        pass
+
+if not has_baikal:
+    asset_names = [x for x in asset_names if x != "bzImage-baikal"]
+
+assets_tuple = "{" + ",".join(f"'{name}'" for name in asset_names) + "}"
 
 prep_py = rel / "prepare-build.py"
 if prep_py.exists():
@@ -23,28 +42,24 @@ if rel_py.exists():
         "json.loads((b/'kexec-build.json').read_text()) if (b/'kexec-build.json').exists() else {}",
     )
 
-    if has_baikal:
-        assets_tuple = "{'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
-    else:
-        assets_tuple = "{'data-gib.txt','bzImage','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
-        # Remove the full ('KERNEL_BAIKAL','bzImage-baikal') tuple entry first so list unpacking stays valid
-        txt = re.sub(
-            r",\s*\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)",
-            "",
-            txt,
-        )
-        txt = re.sub(
-            r"\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)\s*,?",
-            "",
-            txt,
-        )
-        txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
-        txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
+    # Remove the full ('KERNEL_BAIKAL','bzImage-baikal') tuple entry first so list unpacking stays valid
+    txt = re.sub(
+        r",\s*\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)",
+        "",
+        txt,
+    )
+    txt = re.sub(
+        r"\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)\s*,?",
+        "",
+        txt,
+    )
+    txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
+    txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
 
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
     txt = re.sub(
         r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
-        "pass  # custom multiboot initramfs",
+        "pass # custom multiboot initramfs",
         txt,
     )
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
