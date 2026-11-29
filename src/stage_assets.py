@@ -50,9 +50,12 @@ elif mode == "multiboot-assets":
     if baikal_src and baikal_src.is_file():
         shutil.copy2(baikal_src, baikal_out)
         has_baikal = "1"
-        print(f"Staged dedicated Baikal kernel: {baikal_krn_name}")
+        print(f"Staged dedicated Baikal kernel: {baikal_krn_name}", file=sys.stderr)
     else:
-        print("No separate Baikal kernel asset found; omitting duplicate bzImage-baikal and patching build scripts")
+        print(
+            "No separate Baikal kernel asset found; omitting duplicate bzImage-baikal and patching build scripts",
+            file=sys.stderr,
+        )
 
     ini_src = dl_dir / ini_name if ini_name else None
     if ini_src and ini_src.is_file():
@@ -68,8 +71,8 @@ elif mode == "multiboot-assets":
     if mesa_src and mesa_src.is_file():
         mesa_out = assets_dir / "ps4-mesa.tar.xz"
         shutil.copy2(mesa_src, mesa_out)
-        print(f"Staged ps4-mesa.tar.xz ({mesa_out.stat().st_size} bytes)")
+        print(f"Staged ps4-mesa.tar.xz ({mesa_out.stat().st_size} bytes)", file=sys.stderr)
     else:
-        print("Warning: No ps4-mesa.tar.xz found in release downloads or MESA_TARBALL")
+        print("Warning: No ps4-mesa.tar.xz found in release downloads or MESA_TARBALL", file=sys.stderr)
 
     print(f"HAS_BAIKAL_KERNEL={has_baikal}")
