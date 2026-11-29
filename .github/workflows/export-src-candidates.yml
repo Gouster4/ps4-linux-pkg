@@ -1,0 +1,40 @@
+name: Export src/ Candidates
+
+on:
+  workflow_dispatch:
+
+jobs:
+  export-src-candidates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run build.sh to generate/overwrite candidate files
+        run: bash ./build.sh
+
+      - name: Stage only src/ candidate files
+        run: |
+          rm -rf /tmp/src-candidates
+          mkdir -p /tmp/src-candidates
+
+          WORK_DIR="${WORK_DIR:-${PWD}/work}"
+          ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
+
+          [ -f "${ATV_REL}/bundled-apps.h" ] && cp -f "${ATV_REL}/bundled-apps.h" /tmp/src-candidates/bundled-apps.h
+          [ -f "${WORK_DIR}/package/boot-inputs.h" ] && cp -f "${WORK_DIR}/package/boot-inputs.h" /tmp/src-candidates/boot-inputs.h
+          [ -f "${ATV_REL}/build-payload.py" ] && cp -f "${ATV_REL}/build-payload.py" /tmp/src-candidates/build-payload.py
+          [ -f "${ATV_REL}/source/boot-payload.c" ] && cp -f "${ATV_REL}/source/boot-payload.c" /tmp/src-candidates/boot-payload.c
+          [ -f "${ATV_REL}/image-metadata.h" ] && cp -f "${ATV_REL}/image-metadata.h" /tmp/src-candidates/image-metadata.h
+          [ -f "${ATV_REL}/bundled-apps.json" ] && cp -f "${ATV_REL}/bundled-apps.json" /tmp/src-candidates/bundled-apps.json
+          [ -f "${ATV_REL}/bundled-apps-image.json" ] && cp -f "${ATV_REL}/bundled-apps-image.json" /tmp/src-candidates/bundled-apps-image.json
+          [ -f "${ATV_REL}/runtime-inputs.json" ] && cp -f "${ATV_REL}/runtime-inputs.json" /tmp/src-candidates/runtime-inputs.json
+
+          ls -la /tmp/src-candidates
+
+      - name: Upload only candidate files artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps4-src-candidates
+          path: /tmp/src-candidates/*
+          if-no-files-found: error
