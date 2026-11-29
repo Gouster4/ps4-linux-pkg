@@ -1,7 +1,6 @@
 # PS4 Linux Multiboot PKG (`ps4-linux-pkg`)
 
-Installable PlayStation 4 `.pkg` launcher and build pipeline that adapts the `android-tv-ps4` launcher/packager to boot **PS4 Multiboot** payloads and Linux runtime assets (`bzImage`, `initramfs.cpio.gz`, `bootargs.txt`, firmware-specific multiboot `.bin` binaries such as `linux-2048mb.bin` / `linux-2048mb-14.02.bin`, and `ps4-mesa.tar.xz`) instead of an Android TV `userdata` partition image[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span).
-
+Installable PlayStation 4 `.pkg` launcher and build pipeline that adapts the `android-tv-ps4` launcher/packager to boot **PS4 Multiboot** payloads and Linux runtime assets (`bzImage`, `initramfs.cpio.gz`, `bootargs.txt`, firmware-specific multiboot `.bin` binaries such as `linux-2048mb.bin` / `linux-2048mb-14.02.bin`, and `ps4-mesa.tar.xz`) instead of an Android TV `userdata` partition.
 ## Overview
 
 Rather than flashing an Android `system.sfs` / `data.zip` layout onto `/user/app/...`, this project packages a custom PS4 title (configured via `linux.ini`, defaulting to Title ID `LNUX00001` and Content ID `IV0000-LNUX00001_00-PS4LINUXMB000000`) that:
