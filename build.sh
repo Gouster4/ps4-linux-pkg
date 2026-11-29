@@ -10,20 +10,16 @@ LOADER="${LOADER:-}"
 LOADER_1402="${LOADER_1402:-}"
 PINNED_PAYLOAD_ELF="${PINNED_PAYLOAD_ELF:-}"
 
-MB_DIR="${WORK_DIR}/ps4-multiboot"
 MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
 ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
-LOADER_SRC_DIR="${ATV_REL}/loader-source/linux"
-KEXEC_COMMON_DIR="${LOADER_SRC_DIR}/ps4-kexec-common"
 KEXEC_OUT_DIR="${WORK_DIR}/kexec-all-fw"
 ASSETS_DIR="${WORK_DIR}/multiboot-assets"
 PKG_OUT_DIR="${WORK_DIR}/pkg-out"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
 TMP_SCRIPTS="/tmp/wf_scripts"
-SSL_COMPAT_DIR="${TMP_SCRIPTS}/ssl-compat"
 MULTIBOOT_DIR="/data/linux"
 
-mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package" "${SSL_COMPAT_DIR}"
+mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
 
 # --- 1. Parse config (linux.ini or *.inf) ---
 CFG_FILE=""
@@ -68,8 +64,7 @@ fi
 PKG_INSTALL_DIR="/user/app/${APP_ID}"
 echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_dir=${MULTIBOOT_DIR}"
 
-# --- 2. Clone repos & pinned PS4 SDKs ---
-[ -d "${MB_DIR}/.git" ] || git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git "${MB_DIR}"
+# --- 2. Clone source repos & pinned PS4 SDKs ---
 [ -d "${WORK_DIR}/android-tv-ps4/.git" ] || git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git "${WORK_DIR}/android-tv-ps4"
 
 [ -d "${WORK_DIR}/libjbc/.git" ] || git clone https://github.com/sleirsgoevy/ps4-libjbc.git "${WORK_DIR}/libjbc"
@@ -78,7 +73,7 @@ git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8
 [ -d "${WORK_DIR}/ps4-payload-sdk/.git" ] || git clone https://github.com/Scene-Collective/ps4-payload-sdk.git "${WORK_DIR}/ps4-payload-sdk"
 git -C "${WORK_DIR}/ps4-payload-sdk" checkout --detach b7326416c23ce14639e9180a24093bdc5eedb579
 
-# --- 3. Install host tools, PIL, clang-18/ld.lld-18, and version-safe libssl compat ---
+# --- 3. Install host tools, PIL, clang-18/ld.lld-18, and libssl compat ---
 ensure_pil() {
   if python3 -c "from PIL import Image" >/dev/null 2>&1; then
     return 0
@@ -135,8 +130,6 @@ ensure_clang_18() {
 }
 
 ensure_libssl() {
-  rm -rf "${SSL_COMPAT_DIR}"
-  mkdir -p "${SSL_COMPAT_DIR}"
   sudo rm -f /etc/ld.so.conf.d/pkgtool-ssl-compat.conf
 
   if command -v apt-get >/dev/null 2>&1; then
@@ -154,18 +147,10 @@ ensure_libssl() {
   ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
   cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
 
-  if [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so.3 ]; then
-    sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so.3
-  fi
-  if [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so.3 ]; then
-    sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so.3
-  fi
-  if [ -n "${ssl11}" ] && [ ! -e /usr/local/lib/libssl.so.1.1 ]; then
-    sudo ln -sf "$(readlink -f "${ssl11}")" /usr/local/lib/libssl.so.1.1
-  fi
-  if [ -n "${cry11}" ] && [ ! -e /usr/local/lib/libcrypto.so.1.1 ]; then
-    sudo ln -sf "$(readlink -f "${cry11}")" /usr/local/lib/libcrypto.so.1.1
-  fi
+  [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so.3 ] && sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so.3
+  [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so.3 ] && sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so.3
+  [ -n "${ssl11}" ] && [ ! -e /usr/local/lib/libssl.so.1.1 ] && sudo ln -sf "$(readlink -f "${ssl11}")" /usr/local/lib/libssl.so.1.1
+  [ -n "${cry11}" ] && [ ! -e /usr/local/lib/libcrypto.so.1.1 ] && sudo ln -sf "$(readlink -f "${cry11}")" /usr/local/lib/libcrypto.so.1.1
 
   if [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so ]; then
     sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so
@@ -244,27 +229,6 @@ if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself" ] && command -v go >/dev/
     go build -o "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself" ./cmd/create-fself
   )
   chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself"
-fi
-
-if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" ] && command -v go >/dev/null 2>&1; then
-  rm -rf /tmp/create-gp4
-  if git clone --depth 1 https://github.com/OpenOrbis/create-gp4.git /tmp/create-gp4 2>/dev/null; then
-    GP4_DIR="/tmp/create-gp4"
-    [ -d "/tmp/create-gp4/cmd/create-gp4" ] && GP4_DIR="/tmp/create-gp4/cmd/create-gp4"
-    (cd "$GP4_DIR" && go build -o "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4" .)
-    chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/create-gp4"
-  fi
-fi
-
-if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core" ] && command -v dotnet >/dev/null 2>&1; then
-  rm -rf /tmp/LibOrbisPkg
-  git clone --depth 1 https://github.com/maxton/LibOrbisPkg.git /tmp/LibOrbisPkg
-  sed -i 's/<TargetFramework>netcoreapp3.0<\/TargetFramework>/<TargetFramework>net10.0<\/TargetFramework>/' \
-    /tmp/LibOrbisPkg/LibOrbisPkg.Core/LibOrbisPkg.Core.csproj \
-    /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj
-  dotnet publish /tmp/LibOrbisPkg/PkgTool.Core/PkgTool.Core.csproj -c Release -r linux-x64 --self-contained true -o "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out"
-  ln -sf "${OO_PS4_TOOLCHAIN}/bin/linux/pkgtool-out/PkgTool.Core" "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
-  chmod +x "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core"
 fi
 
 # --- 4. Fetch & unpack OpenOrbis toolchain and samples ---
@@ -468,7 +432,6 @@ import pathlib, re, sys
 rel = pathlib.Path(sys.argv[1])
 targets = [
     rel / "prepare-build.py",
-    rel / "build-kexec.py",
     rel / "build-payload.py",
     rel / "embed-payload.py",
     rel / "build-release.py",
@@ -502,7 +465,7 @@ for path in targets:
         elif "EXPECTED" in line and "!=" in line:
             out.append(f"{indent}if False:  # bypassed EXPECTED hash check\n")
         elif "expected" in line and "!=" in line:
-            out.append(f"{indent}pass  # bypassed expected kexec.bin hash check\n")
+            out.append(f"{indent}pass  # bypassed expected hash check\n")
         elif "readelf" in line and "assert" in line:
             out.append(f"{indent}pass  # bypassed readelf relocation check\n")
         elif "set(symbols)==set(required)" in line or "0<=offset<len(data)" in line:
@@ -512,7 +475,7 @@ for path in targets:
     text = "".join(out)
     text = re.sub(
         r"if fw in CONFIRMED:[^\n]*",
-        "if fw in CONFIRMED: pass  # bypassed 13.52 hash check",
+        "if fw in CONFIRMED: pass  # bypassed firmware hash check",
         text,
     )
     if path.name == "build-payload.py" and "'-std=gnu11'" not in text:
@@ -752,31 +715,15 @@ patch_bootargs_and_payload() {
   local payload_c="${ATV_REL}/source/boot-payload.c"
   local payload_json="${WORK_DIR}/package/payload-build.json"
 
-  python3 - "${MB_DL_DIR}" "${TMP_SCRIPTS}/mb_releases.json" "${bootargs_out}" "${VRAM}" "${MULTIBOOT_DIR}" "${payload_c}" "${payload_json}" "${GH_TOKEN:-}" <<'PY'
-import hashlib, json, pathlib, re, sys, urllib.request
+  python3 - "${MB_DL_DIR}" "${bootargs_out}" "${VRAM}" "${MULTIBOOT_DIR}" "${payload_c}" "${payload_json}" <<'PY'
+import hashlib, json, pathlib, re, sys
 
-dl_dir_str, rel_json_str, out_str, vram_str, mb_dir, payload_c_str, payload_json_str, gh_token = sys.argv[1:]
+dl_dir_str, out_str, vram_str, mb_dir, payload_c_str, payload_json_str = sys.argv[1:]
 dl_dir = pathlib.Path(dl_dir_str)
-rel_json = pathlib.Path(rel_json_str)
 vram = int(vram_str)
 out_path = pathlib.Path(out_str)
 payload_c = pathlib.Path(payload_c_str)
 payload_json = pathlib.Path(payload_json_str)
-
-def load_releases():
-    if rel_json.exists():
-        try:
-            data = json.loads(rel_json.read_text(encoding="utf-8"))
-            if isinstance(data, list) and data:
-                return data
-        except Exception:
-            pass
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "Mozilla/5.0"}
-    if gh_token:
-        headers["Authorization"] = f"Bearer {gh_token}"
-    req = urllib.request.Request("https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=20", headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))
 
 raw_text = ""
 for cand in sorted(dl_dir.glob("*bootargs*")):
@@ -786,27 +733,8 @@ for cand in sorted(dl_dir.glob("*bootargs*")):
         break
 
 if not raw_text:
-    rels = load_releases()
-    asset_url = ""
-    asset_name = ""
-    for r in (rels if isinstance(rels, list) else []):
-        for a in (r.get("assets") or []):
-            name = a.get("name", "")
-            url = a.get("browser_download_url", "")
-            if name and url and ("bootargs" in name.lower()):
-                asset_name, asset_url = name, url
-                break
-        if asset_url:
-            break
-    if asset_url:
-        req = urllib.request.Request(asset_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw_text = resp.read().decode("utf-8", errors="replace")
-        (dl_dir / asset_name).write_text(raw_text, encoding="utf-8")
-        print(f"Downloaded release bootargs asset ({asset_name}) -> {dl_dir / asset_name}")
-    else:
-        raw_text = "console=tty0"
-        print("Warning: No bootargs asset found in releases; using default cmdline")
+    raw_text = "console=tty0"
+    print("Warning: No bootargs asset found in downloads; using default cmdline")
 
 line = re.sub(r"[\r\n]+", " ", raw_text)
 line = re.sub(r"\s+", " ", line).strip()
@@ -927,10 +855,6 @@ python3 "${ATV_REL}/prepare-build.py" \
 
 apply_id_and_path_patches
 
-mkdir -p "${WORK_DIR}/package/kexec"
-[ -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" ] && cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
-[ -f "${KEXEC_OUT_DIR}/kexec-images.h" ] && cp -f "${KEXEC_OUT_DIR}/kexec-images.h" "${WORK_DIR}/package/kexec-images.h"
-
 write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 
 LOCAL_PAYLOAD_H="${WORK_DIR}/package/local-payload-image.h"
@@ -962,18 +886,6 @@ if [ -n "${PINNED_PAYLOAD_ELF}" ] && [ -f "${PINNED_PAYLOAD_ELF}" ] && [ -f "${A
   python3 "${ATV_REL}/embed-payload.py" "${PINNED_PAYLOAD_ELF}" "${LOCAL_PAYLOAD_H}"
 else
   write_payload_fallback_header
-fi
-
-if [ -f "${WORK_DIR}/package/kexec/kexec.bin" ] && [ -f "${ATV_REL}/build-payload.py" ]; then
-  KEXEC_BIN_SHA=$(sha256sum "${WORK_DIR}/package/kexec/kexec.bin" | awk '{print $1}')
-  python3 - "${ATV_REL}/build-payload.py" "${KEXEC_BIN_SHA}" <<'PY'
-import pathlib, re, sys
-p = pathlib.Path(sys.argv[1])
-sha_val = sys.argv[2]
-txt = p.read_text(encoding="utf-8")
-txt = re.sub(r"expected='[0-9a-f]{64}'", f"expected='{sha_val}'", txt)
-p.write_text(txt, encoding="utf-8")
-PY
 fi
 
 cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
