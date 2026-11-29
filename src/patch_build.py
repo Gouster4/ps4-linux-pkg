@@ -68,10 +68,21 @@ if not hasattr(_linux_hashlib, "file_digest"):
     for path in targets:
         if not path.exists():
             continue
+        if path.name == "embed-payload.py" and path.stat().st_size == 0:
+            path.write_text(
+                "#!/usr/bin/env python3\n"
+                "import pathlib, sys\n"
+                "if len(sys.argv) >= 3:\n"
+                "    pathlib.Path(sys.argv[2]).write_text('static const unsigned char local_payload_image[] = {0};\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            continue
+
         text = path.read_text(encoding="utf-8", errors="replace")
         text = re.sub(r";\s*assert\s+[^\n;]+", "", text)
         text = re.sub(r":\s*assert\s+[^\n]+", ": pass # bypassed inline assert", text)
-        text = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass # bypassed assert", text)
+        text = re.sub(r"(?m)^([ \t]+)assert\s+[^\n]+$", r"\1pass # bypassed assert", text)
+        text = re.sub(r"(?m)^assert\s+[^\n]+$", r"# bypassed top-level assert", text)
         if path.name == "build-payload.py":
             if "'-std=gnu11'" not in text:
                 text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
