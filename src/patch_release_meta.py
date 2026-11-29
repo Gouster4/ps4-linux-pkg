@@ -63,7 +63,11 @@ rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
 
+    # Remove kexec helper subprocess invocation for raw multiboot builds,
+    # while keeping build-payload.py active so all staged .bin assets are embedded.
     txt = re.sub(r"[^\n]*build-kexec\.py[^\n]*\n", "", txt)
+
+    # Guard optional build JSON files when building raw multiboot payloads
     txt = txt.replace(
         "json.loads((b/'kexec-build.json').read_text())",
         "json.loads((b/'kexec-build.json').read_text()) if (b/'kexec-build.json').exists() else {}",
@@ -73,10 +77,11 @@ if rel_py.exists():
         "json.loads((b/'payload-build.json').read_text()) if (b/'payload-build.json').exists() else {}",
     )
 
-    # Pass --assets to build-payload.py if invoked
-    if "build-payload.py" in txt and "--assets" not in txt:
-        txt = txt.replace("'build-payload.py'", "'build-payload.py','--assets',str(a.assets)")
+    # Pass --assets to build-payload.py as separate list items (not inside str(root / ...))
+    if "'build-payload.py'" in txt and "'--assets'" not in txt:
+        txt = txt.replace("'build-payload.py'", "'build-payload.py','--assets',str(a.assets)", 1)
 
+    # Remove Baikal kernel entries when no dedicated Baikal kernel is staged
     if not has_baikal:
         txt = re.sub(
             r",\s*\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)",
@@ -91,12 +96,14 @@ if rel_py.exists():
         txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
         txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
 
+    # Bypass assertions except the payload sender symbol check (renamed below)
     txt = re.sub(
         r"(?m)^([ \t]*)assert\s+(?![^\n]*atv_send_payload)[^\n]+$",
         r"\1pass # bypassed check",
         txt,
     )
 
+    # Align expected asset set, metadata, and output PKG name
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
     txt = txt.replace("initramfs.cpio.xz", "initramfs.cpio.gz")
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
