@@ -322,6 +322,12 @@ download_mb_asset() {
 
 download_mb_asset "${MB_LDR_URL:-}" "${MB_LDR_NAME:-}"
 download_mb_asset "${MB_1402_URL:-}" "${MB_1402_NAME:-}"
+if [ -n "${MB_BIN_ASSETS:-}" ]; then
+  while IFS='|' read -r bname burl; do
+    [ -n "$bname" ] && [ -n "$burl" ] || continue
+    download_mb_asset "$burl" "$bname"
+  done <<< "${MB_BIN_ASSETS}"
+fi
 download_mb_asset "${MB_KRN_URL:-}" "${MB_KRN_NAME:-}"
 download_mb_asset "${MB_BAIKAL_KRN_URL:-}" "${MB_BAIKAL_KRN_NAME:-}"
 download_mb_asset "${MB_INI_URL:-}" "${MB_INI_NAME:-}"
@@ -371,17 +377,23 @@ copy_from_src "${SRC_DIR}/bundled-apps-image.json" "${ATV_REL}/bundled-apps-imag
 copy_from_src "${SRC_DIR}/runtime-inputs.json" "${ATV_REL}/runtime-inputs.json" 0
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 7. Select raw multiboot .bin ---
+# --- 7. Select default/fallback raw multiboot .bin ---
 rm -rf "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 mkdir -p "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 
-MB_BIN_SRC="${LOADER_1402:-${LOADER:-}}"
+MB_BIN_SRC="${LOADER:-${LOADER_1402:-}}"
 if [ -z "${MB_BIN_SRC}" ] || [ ! -s "${MB_BIN_SRC}" ]; then
-  MB_BIN_SRC=$(find "${MB_DL_DIR}" -maxdepth 1 -type f -name "*.bin" -size +0c | head -n 1 || true)
+  MB_BIN_SRC=$(
+    find "${MB_DL_DIR}" -maxdepth 1 -type f -name "*.bin" -size +0c -printf '%f\t%p\n' 2>/dev/null \
+      | awk -F'\t' '{ print length($1) "\t" tolower($1) "\t" $2 }' \
+      | sort -k1,1n -k2,2 \
+      | head -n 1 \
+      | cut -f3-
+  )
 fi
 
 if [ -n "${MB_BIN_SRC}" ] && [ -s "${MB_BIN_SRC}" ]; then
-  echo "Selected raw multiboot binary: ${MB_BIN_SRC} ($(wc -c < "${MB_BIN_SRC}") bytes)"
+  echo "Selected default/fallback multiboot binary: ${MB_BIN_SRC} ($(wc -c < "${MB_BIN_SRC}") bytes)"
 else
   echo "Error: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
   exit 1
@@ -423,6 +435,7 @@ python3 "${ATV_REL}/prepare-build.py" \
 
 python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
 
+ASSETS_DIR="${ASSETS_DIR}" \
 MB_BIN_SRC="${MB_BIN_SRC}" \
 LD_LIBRARY_PATH="/usr/local/lib:${OO_PS4_TOOLCHAIN}/bin/linux:${LD_LIBRARY_PATH:-}" \
 python3 "${ATV_REL}/build-release.py" \
