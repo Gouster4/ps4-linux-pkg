@@ -558,7 +558,6 @@ src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
 src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
 
-# Only comment out single-statement calls/components, never bare `if (...)` headers
 lines = src.splitlines(keepends=True)
 out_lines = []
 for line in lines:
@@ -651,6 +650,13 @@ copy_from_src() {
 }
 
 copy_from_src "${SRC_DIR}/image-metadata.h" "${ATV_REL}/image-metadata.h" 0
+copy_from_src "${SRC_DIR}/image-metadata.h" "${WORK_DIR}/package/image-metadata.h" 0
+for meta_hdr in "${ATV_REL}/image-metadata.h" "${WORK_DIR}/package/image-metadata.h"; do
+  if [ -f "${meta_hdr}" ] && ! grep -q "SYSTEM_BYTES" "${meta_hdr}"; then
+    printf '\n#ifndef SYSTEM_BYTES\n#define SYSTEM_BYTES 0ULL\n#endif\n' >> "${meta_hdr}"
+  fi
+done
+
 copy_from_src "${SRC_DIR}/bundled-apps.h" "${ATV_REL}/bundled-apps.h" 1
 copy_from_src "${SRC_DIR}/bundled-apps.h" "${WORK_DIR}/package/bundled-apps.h" 1
 copy_from_src "${SRC_DIR}/bundled-apps.json" "${ATV_REL}/bundled-apps.json" 0
