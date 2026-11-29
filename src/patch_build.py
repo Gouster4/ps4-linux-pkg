@@ -84,6 +84,7 @@ if not hasattr(_linux_hashlib, "file_digest"):
             if "'-std=gnu11'" not in text:
                 text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
             text = text.replace("< 1024*1024", "< 64*1024*1024")
+        if path.name in {"build-payload.py", "build-release.py"}:
             if "file_digest" in text and "_linux_file_digest" not in text:
                 text = file_digest_shim + text
         path.write_text(text, encoding="utf-8")
