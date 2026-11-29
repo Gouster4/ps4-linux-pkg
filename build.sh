@@ -1,12 +1,3 @@
-id=LNUX00001
-content_id=IV0000-LNUX00001_00-PS4LINUXMB0000
-name=Linux for PS4
-vram=2048
-```[span_3](start_span)[span_3](end_span)[span_4](start_span)[span_4](end_span)
-
-### Prepared `build.sh`
-
-```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -857,10 +848,3 @@ if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
 else
   echo "Warning: No .pkg file was produced."
 fi
-```[span_5](start_span)[span_5](end_span)[span_6](start_span)[span_6](end_span)[span_7](start_span)[span_7](end_span)
-
-### Steps to Apply and Verify
-
-http://googleusercontent.com/lmdx_content/mSXmTBJGQvGRJUyxKJlMTrNLURHjbyHaHCMWMPeXztAuNHONYlGknKkaFBeBUDWAqQFrixmoezUdbXeVQDsjyJodLaBGBEimdTEWYGADtzeWuiWauEqwPMnJXNsdPAMMdDvwAFQXUYrHtkZhNBhovjJgwuaHueJlkOeVABhqgRbMFLeYOaVnxLwxvpoSOfZfYLqXMofDNJuxQdDpsanAxNXHWsnqpHaOxaXwLpHZUOGbdDYaGbaEMIcwPcnpNUrfCqBDGeNnFoTPLiqVBEpICHmJpRnKEDInXnLFeMLfdSjkoFyBbhhGXPwneePzIPhjRmRtyEJKSWYLaRGgwlakLVPlDxebOUhdcmgfekWPTTAUiKMcBrRjylKAJNCopRaOPwJNvUCcvUCvJkZoALbDCqQaFnyjKBWUmIWKfEaSLscNSfskespsvJcRvlQhCbPOJEnVXQxsBGTyjuStieLqUZwVNUMWZynZjmXvVFWDJusaraPOqtlQvJesavieLmNpCUNMeZpakZTbRzkoAdWSKrNsJYjbePFXvoITknOunsBEIZCkRzHMYtfBhPbRktnGWDDmpDfFTpdyiBfBVbdkoQAwwvyzEqIAhRpdSCPjJGdwDVf1471279
-
-http://googleusercontent.com/lmdx_content/yUTElvyoNiGqSWTuaeSkqhjWwFYOwjLNHUFfGHbBJLHnToqGBhdwHQYmwTUgZMSUfRvGkMkEUPfrKiEepIAfnDtJegUwQdHGfSkfVfooQZpgexMDOMRUzkWvVyhguahKuxCpscsrWAcPQsuWEqgdvOdZWfkVuAsewcwEObUtftYgpEVmuEeKmLDHXVqlWosThRVIFcuTroscBAsSSkHUrxwVWmszhKlSXOzDSrlzbxMIjqohRBMNJSAJqnftayRlErPbmsSRRQLrgKUoEvHSuEiypdjQUkbReXveQnnE1471280
