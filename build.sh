@@ -767,30 +767,22 @@ ensure_clang_18
 ensure_pil
 ensure_libssl
 
-python3 - "${ATV_REL}/prepare-build.py" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" <<'PY'
-import pathlib, sys
-
-p = pathlib.Path(sys.argv[1])
-app_id, content_id, app_name = sys.argv[2], sys.argv[3], sys.argv[4]
-if p.exists():
-    txt = p.read_text(encoding="utf-8")
-    txt = txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
-    txt = txt.replace("ATVX13001", app_id)
-    txt = txt.replace("Android TV for PS4", app_name)
-    p.write_text(txt, encoding="utf-8")
-PY
-
-python3 "${ATV_REL}/prepare-build.py" \
-  --sdk "${OO_PS4_TOOLCHAIN}" \
-  --libjbc "${WORK_DIR}/libjbc" \
-  --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
-  --output "${WORK_DIR}/prepared"
+apply_id_and_path_patches
 
 python3 - "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" <<'PY'
 import pathlib, re, sys
 
 rel = pathlib.Path(sys.argv[1])
 app_id, content_id, app_name = sys.argv[2], sys.argv[3], sys.argv[4]
+
+prep_py = rel / "prepare-build.py"
+if prep_py.exists():
+    ptxt = prep_py.read_text(encoding="utf-8")
+    ptxt = re.sub(r"'CONTENT_ID'\s*:\s*'[^']*'", f"'CONTENT_ID':'{content_id}'", ptxt)
+    ptxt = re.sub(r"'TITLE_ID'\s*:\s*'[^']*'", f"'TITLE_ID':'{app_id}'", ptxt)
+    ptxt = re.sub(r"'TITLE'\s*:\s*'[^']*'", f"'TITLE':'{app_name}'", ptxt)
+    prep_py.write_text(ptxt, encoding="utf-8")
+
 rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
@@ -805,11 +797,16 @@ if rel_py.exists():
         "pass  # custom multiboot initramfs",
         txt,
     )
-    txt = txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
-    txt = txt.replace("ATVX13001", app_id)
-    txt = txt.replace("Android TV for PS4", app_name)
+    txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
+    txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
     rel_py.write_text(txt, encoding="utf-8")
 PY
+
+python3 "${ATV_REL}/prepare-build.py" \
+  --sdk "${OO_PS4_TOOLCHAIN}" \
+  --libjbc "${WORK_DIR}/libjbc" \
+  --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
+  --output "${WORK_DIR}/prepared"
 
 apply_id_and_path_patches
 
