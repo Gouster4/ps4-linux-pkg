@@ -397,7 +397,7 @@ vram = sys.argv[2]
 base_u = base_n = ""
 v1402_u = v1402_n = ""
 krn_u = krn_n = ""
-baikal_u = baikal_n = ""
+baikal_krn_u = baikal_krn_n = ""
 ini_u = ini_n = ""
 bargs_u = bargs_n = ""
 mesa_u = mesa_n = ""
@@ -405,6 +405,7 @@ for r in rels:
     for a in (r.get("assets") or []):
         name = a.get("name", "")
         url = a.get("browser_download_url", "")
+        low = name.lower()
         if not name or not url:
             continue
         if name.endswith(".bin"):
@@ -412,21 +413,21 @@ for r in rels:
                 v1402_u, v1402_n = url, name
             elif (f"-{vram}mb" in name or "2048mb" in name or name.startswith("linux-")) and not base_u:
                 base_u, base_n = url, name
-        elif ("mesa" in name.lower()) and name.endswith(".tar.xz") and not mesa_u:
+        elif ("mesa" in low) and name.endswith(".tar.xz") and not mesa_u:
             mesa_u, mesa_n = url, name
-        elif ("baikal" in name.lower()) and not baikal_u:
-            baikal_u, baikal_n = url, name
+        elif ("baikal" in low) and ("bzimage" in low or "vmlinuz" in low or "kernel" in low) and not baikal_krn_u:
+            baikal_krn_u, baikal_krn_n = url, name
         elif ("bzImage" in name or "vmlinuz" in name) and not krn_u:
             krn_u, krn_n = url, name
-        elif ("initramfs" in name) and not ini_u:
+        elif ("initramfs" in low) and not ini_u:
             ini_u, ini_n = url, name
-        elif ("bootargs" in name.lower()) and not bargs_u:
+        elif ("bootargs" in low) and not bargs_u:
             bargs_u, bargs_n = url, name
 for k, v in [
     ("MB_LDR_NAME", base_n), ("MB_LDR_URL", base_u),
     ("MB_1402_NAME", v1402_n), ("MB_1402_URL", v1402_u),
     ("MB_KRN_NAME", krn_n), ("MB_KRN_URL", krn_u),
-    ("MB_BAIKAL_NAME", baikal_n), ("MB_BAIKAL_URL", baikal_u),
+    ("MB_BAIKAL_KRN_NAME", baikal_krn_n), ("MB_BAIKAL_KRN_URL", baikal_krn_u),
     ("MB_INI_NAME", ini_n), ("MB_INI_URL", ini_u),
     ("MB_BARGS_NAME", bargs_n), ("MB_BARGS_URL", bargs_u),
     ("MB_MESA_NAME", mesa_n), ("MB_MESA_URL", mesa_u),
@@ -445,7 +446,7 @@ download_mb_asset() {
 download_mb_asset "${MB_LDR_URL:-}" "${MB_LDR_NAME:-}"
 download_mb_asset "${MB_1402_URL:-}" "${MB_1402_NAME:-}"
 download_mb_asset "${MB_KRN_URL:-}" "${MB_KRN_NAME:-}"
-download_mb_asset "${MB_BAIKAL_URL:-}" "${MB_BAIKAL_NAME:-}"
+download_mb_asset "${MB_BAIKAL_KRN_URL:-}" "${MB_BAIKAL_KRN_NAME:-}"
 download_mb_asset "${MB_INI_URL:-}" "${MB_INI_NAME:-}"
 download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
 download_mb_asset "${MB_MESA_URL:-}" "${MB_MESA_NAME:-}"
@@ -744,14 +745,19 @@ patch_bootargs_vram
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
 printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
 
+HAS_BAIKAL_KERNEL=0
+rm -f "${ASSETS_DIR}/bzImage-baikal"
+
 if [ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ]; then
   cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/bzImage"
 fi
 
-if [ -n "${MB_BAIKAL_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_BAIKAL_NAME}" ]; then
-  cp -f "${MB_DL_DIR}/${MB_BAIKAL_NAME}" "${ASSETS_DIR}/bzImage-baikal"
-elif [ -f "${ASSETS_DIR}/bzImage" ]; then
-  cp -f "${ASSETS_DIR}/bzImage" "${ASSETS_DIR}/bzImage-baikal"
+if [ -n "${MB_BAIKAL_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_BAIKAL_KRN_NAME}" ]; then
+  cp -f "${MB_DL_DIR}/${MB_BAIKAL_KRN_NAME}" "${ASSETS_DIR}/bzImage-baikal"
+  HAS_BAIKAL_KERNEL=1
+  echo "Staged dedicated Baikal kernel: ${MB_BAIKAL_KRN_NAME}"
+else
+  echo "No separate Baikal kernel asset found; omitting duplicate bzImage-baikal and patching build scripts"
 fi
 
 if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
@@ -781,11 +787,12 @@ ensure_libssl
 
 apply_id_and_path_patches
 
-python3 - "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" <<'PY'
+python3 - "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}" <<'PY'
 import pathlib, re, sys
 
 rel = pathlib.Path(sys.argv[1])
 app_id, content_id, app_name = sys.argv[2], sys.argv[3], sys.argv[4]
+has_baikal = sys.argv[5] == "1"
 
 prep_py = rel / "prepare-build.py"
 if prep_py.exists():
@@ -799,11 +806,12 @@ rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
     txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
-    txt = re.sub(
-        r"expected_assets\s*=\s*\{[^}]+\}",
-        "expected_assets={'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}",
-        txt,
-    )
+    if has_baikal:
+        assets_tuple = "{'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
+    else:
+        assets_tuple = "{'data-gib.txt','bzImage','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
+        txt = re.sub(r"[^\n]*bzImage-baikal[^\n]*\n", "", txt)
+    txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
     txt = re.sub(
         r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
         "pass  # custom multiboot initramfs",
@@ -812,6 +820,13 @@ if rel_py.exists():
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
     txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
     rel_py.write_text(txt, encoding="utf-8")
+
+if not has_baikal:
+    for code_file in rel.rglob("*"):
+        if code_file.is_file() and code_file.suffix in {".c", ".h", ".py", ".sh"} and code_file.name != "build-release.py":
+            ctext = code_file.read_text(encoding="utf-8", errors="ignore")
+            if "bzImage-baikal" in ctext:
+                code_file.write_text(ctext.replace("bzImage-baikal", "bzImage"), encoding="utf-8")
 PY
 
 python3 "${ATV_REL}/prepare-build.py" \
