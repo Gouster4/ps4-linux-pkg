@@ -1,7 +1,36 @@
 #!/usr/bin/env python3
-import json, pathlib, shutil, subprocess, sys
+import json, pathlib, re, shutil, subprocess, sys
 
 mode = sys.argv[1]
+
+
+def extract_fw_code(filename: str) -> int:
+    stem = pathlib.Path(filename).stem
+    # Match dotted version like 14.02 or 12.50
+    m_dot = re.search(r"(?<!\d)(\d{1,2})\.(\d{1,2})(?!\d)", stem)
+    if m_dot:
+        return int(m_dot.group(1)) * 100 + int(m_dot.group(2))
+    # Match 4-digit version like 1402 or 1250 not preceded/followed by digits or mb
+    for m in re.finditer(r"(?<!\d)(\d{3,4})(?!\d)", stem):
+        tok = m.group(1)
+        end_idx = m.end()
+        tail = stem[end_idx : end_idx + 2].lower()
+        if tail == "mb":
+            continue
+        val = int(tok)
+        if 100 <= val <= 9999:
+            return val
+    return 0
+
+
+def pick_generic_bin(bin_files: list[pathlib.Path]) -> pathlib.Path | None:
+    if not bin_files:
+        return None
+    generic = [p for p in bin_files if extract_fw_code(p.name) == 0]
+    pool = generic if generic else bin_files
+    pool.sort(key=lambda p: (len(p.name), p.name.lower()))
+    return pool[0]
+
 
 if mode == "metadata-header":
     for hdr_arg in sys.argv[2:]:
@@ -41,23 +70,36 @@ elif mode == "multiboot-assets":
     assets_dir.mkdir(parents=True, exist_ok=True)
     staged = []
 
-    # Keep linux.elf as a 0-byte asset entry; raw multiboot .bin is embedded directly
-    # and also staged into assets/multiboot.bin for inclusion in the PKG.
     (assets_dir / "linux.elf").write_bytes(b"")
     staged.append("linux.elf")
 
-    mb_out = assets_dir / "multiboot.bin"
-    if mb_out.exists():
-        mb_out.unlink()
-    if mb_bin_src and pathlib.Path(mb_bin_src).is_file():
-        shutil.copy2(pathlib.Path(mb_bin_src), mb_out)
-        staged.append("multiboot.bin")
+    # Remove stale staged .bin files before staging current set
+    for old_bin in assets_dir.glob("*.bin"):
+        old_bin.unlink()
+
+    all_bins = [p for p in sorted(dl_dir.glob("*.bin")) if p.is_file() and p.stat().st_size > 0]
+    if mb_bin_src and pathlib.Path(mb_bin_src).is_file() and pathlib.Path(mb_bin_src).stat().st_size > 0:
+        src_resolved = pathlib.Path(mb_bin_src).resolve()
+        if all(p.resolve() != src_resolved for p in all_bins):
+            all_bins.append(pathlib.Path(mb_bin_src))
+
+    if not all_bins:
+        raise FileNotFoundError(f"No non-empty multiboot .bin binaries found in {dl_dir} or {mb_bin_src}")
+
+    for bfile in all_bins:
+        dst = assets_dir / bfile.name
+        shutil.copy2(bfile, dst)
+        staged.append(bfile.name)
         print(
-            f"Staged multiboot payload asset: {mb_bin_src} -> {mb_out} ({mb_out.stat().st_size} bytes)",
+            f"Staged multiboot .bin asset: {bfile} -> {dst} ({dst.stat().st_size} bytes, fw_code={extract_fw_code(bfile.name)})",
             file=sys.stderr,
         )
-    else:
-        raise FileNotFoundError(f"Multiboot payload binary missing: {mb_bin_src}")
+
+    generic_src = pick_generic_bin(all_bins)
+    mb_out = assets_dir / "multiboot.bin"
+    if generic_src:
+        shutil.copy2(generic_src, mb_out)
+        staged.append("multiboot.bin")
 
     (assets_dir / "data-gib.txt").write_text("32\n", encoding="utf-8")
     staged.append("data-gib.txt")
