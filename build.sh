@@ -39,51 +39,7 @@ if [ -z "${CFG_FILE}" ]; then
 fi
 echo "Using config file: ${CFG_FILE}"
 
-read_kv() {
-  local key="$1"
-  awk -F= -v k="$key" '
-    /^[[:space:]]*\[/ { next }
-    $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
-      val = substr($0, index($0, "=") + 1)
-      gsub(/^[[:space:]\r\n]+|[[:space:]\r\n]+$/, "", val)
-      gsub(/^["'\'']|["'\'']$/, "", val)
-      print val
-      exit
-    }
-  ' "${CFG_FILE}"
-}
-
-RAW_ID=$(read_kv "id")
-VRAM=$(read_kv "vram")
-APP_NAME=$(read_kv "name")
-CONTENT_ID=$(read_kv "content_id")
-
-: "${VRAM:?Error: vram is missing in ${CFG_FILE}}"
-: "${RAW_ID:?Error: id is missing in ${CFG_FILE}}"
-: "${APP_NAME:?Error: name is missing in ${CFG_FILE}}"
-
-if [ "${#RAW_ID}" -eq 36 ]; then
-  CONTENT_ID="${RAW_ID}"
-  after_dash="${RAW_ID#*-}"
-  title_seg="${after_dash%%_*}"
-  APP_ID="${title_seg:0:9}"
-else
-  APP_ID="${RAW_ID}"
-  [ -z "${CONTENT_ID}" ] && CONTENT_ID="IV0000-${APP_ID}_00-PS4LINUXMB000000"
-fi
-
-if [ "${#APP_ID}" -ne 9 ]; then
-  echo "Error: Derived PS4 TITLE_ID must be 9 characters (got '${APP_ID}' from '${RAW_ID}')"
-  exit 1
-fi
-
-if [ "${#CONTENT_ID}" -ne 36 ]; then
-  echo "Error: PS4 CONTENT_ID must be 36 characters (got '${CONTENT_ID}', len=${#CONTENT_ID})"
-  exit 1
-fi
-
-PKG_INSTALL_DIR="/user/app/${APP_ID}"
-echo "Config: id=${APP_ID}, content_id=${CONTENT_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_parent=${MB_BOOT_PARENT}, home_dir=${MB_HOME_DIR}"
+eval "$(python3 "${SRC_DIR}/read_ini.py" "${CFG_FILE}" "${MB_BOOT_PARENT}" "${MB_HOME_DIR}")"
 
 # --- 2. Clone source repos & pinned PS4 SDKs ---
 [ -d "${WORK_DIR}/android-tv-ps4/.git" ] || git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git "${WORK_DIR}/android-tv-ps4"
@@ -406,11 +362,7 @@ copy_from_src() {
 
 copy_from_src "${SRC_DIR}/image-metadata.h" "${ATV_REL}/image-metadata.h" 0
 copy_from_src "${SRC_DIR}/image-metadata.h" "${WORK_DIR}/package/image-metadata.h" 0
-for meta_hdr in "${ATV_REL}/image-metadata.h" "${WORK_DIR}/package/image-metadata.h"; do
-  if [ -f "${meta_hdr}" ] && ! grep -q "SYSTEM_BYTES" "${meta_hdr}"; then
-    printf '\n#ifndef SYSTEM_BYTES\n#define SYSTEM_BYTES 0ULL\n#endif\n' >> "${meta_hdr}"
-  fi
-done
+python3 "${SRC_DIR}/stage_assets.py" metadata-header "${ATV_REL}/image-metadata.h" "${WORK_DIR}/package/image-metadata.h"
 
 copy_from_src "${SRC_DIR}/bundled-apps.h" "${ATV_REL}/bundled-apps.h" 1
 copy_from_src "${SRC_DIR}/bundled-apps.h" "${WORK_DIR}/package/bundled-apps.h" 1
@@ -419,7 +371,7 @@ copy_from_src "${SRC_DIR}/bundled-apps-image.json" "${ATV_REL}/bundled-apps-imag
 copy_from_src "${SRC_DIR}/runtime-inputs.json" "${ATV_REL}/runtime-inputs.json" 0
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 7. Select raw multiboot .bin and stage placeholder linux.elf ---
+# --- 7. Select raw multiboot .bin ---
 rm -rf "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 mkdir -p "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 
@@ -434,47 +386,18 @@ else
   echo "Warning: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
 fi
 
-: > "${ASSETS_DIR}/linux.elf"
-
 # --- 8. Patch bootargs.txt with VRAM from config ---
 python3 "${SRC_DIR}/patch_bootargs.py" "${MB_DL_DIR}" "${ASSETS_DIR}/bootargs.txt" "${VRAM}"
 
 # --- 9. Stage boot files & ps4-mesa.tar.xz, align build-release.py, and build PKG ---
-printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
-printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
-
-HAS_BAIKAL_KERNEL=0
-rm -f "${ASSETS_DIR}/bzImage-baikal"
-
-if [ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ]; then
-  cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/bzImage"
-fi
-
-if [ -n "${MB_BAIKAL_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_BAIKAL_KRN_NAME}" ]; then
-  cp -f "${MB_DL_DIR}/${MB_BAIKAL_KRN_NAME}" "${ASSETS_DIR}/bzImage-baikal"
-  HAS_BAIKAL_KERNEL=1
-  echo "Staged dedicated Baikal kernel: ${MB_BAIKAL_KRN_NAME}"
-else
-  echo "No separate Baikal kernel asset found; omitting duplicate bzImage-baikal and patching build scripts"
-fi
-
-if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
-  case "$(file -b "${MB_DL_DIR}/${MB_INI_NAME}" 2>/dev/null || true)" in
-    *XZ*|*xz*)
-      cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.xz"
-      ;;
-    *)
-      xz -9 -c "${MB_DL_DIR}/${MB_INI_NAME}" > "${ASSETS_DIR}/initramfs.cpio.xz"
-      ;;
-  esac
-fi
-
-if [ -n "${MESA_TARBALL}" ] && [ -f "${MESA_TARBALL}" ]; then
-  cp -f "${MESA_TARBALL}" "${ASSETS_DIR}/ps4-mesa.tar.xz"
-  echo "Staged ps4-mesa.tar.xz ($(wc -c < "${ASSETS_DIR}/ps4-mesa.tar.xz") bytes)"
-else
-  echo "Warning: No ps4-mesa.tar.xz found in release downloads or MESA_TARBALL"
-fi
+eval "$(python3 "${SRC_DIR}/stage_assets.py" multiboot-assets \
+  "${ASSETS_DIR}" \
+  "${MB_DL_DIR}" \
+  "${VRAM}" \
+  "${MB_KRN_NAME:-}" \
+  "${MB_BAIKAL_KRN_NAME:-}" \
+  "${MB_INI_NAME:-}" \
+  "${MESA_TARBALL:-}")"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
@@ -499,12 +422,7 @@ chmod +x "${ATV_REL}/build-payload.py"
 copy_from_src "${SRC_DIR}/boot-payload.c" "${ATV_REL}/source/boot-payload.c" 1
 
 copy_from_src "${SRC_DIR}/boot-inputs.h" "${WORK_DIR}/package/boot-inputs.h" 1
-python3 - "${WORK_DIR}/package/boot-inputs.h" "${MULTIBOOT_DIR}" "${PKG_INSTALL_DIR}" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-mb_dir, pkg_dir = sys.argv[2], sys.argv[3]
-p.write_text(p.read_text(encoding="utf-8").replace("@ATV_BOOT_DIR@", mb_dir).replace("@ATV_CONTROL_PATH@", f"{pkg_dir}/launch-control.bin").replace("@ATV_RESULT_PATH@", f"{pkg_dir}/launch-result.bin"), encoding="utf-8")
-PY
+python3 "${SRC_DIR}/stage_assets.py" boot-inputs "${WORK_DIR}/package/boot-inputs.h" "${MULTIBOOT_DIR}" "${PKG_INSTALL_DIR}"
 
 MB_BIN_SRC="${MB_BIN_SRC:-}" \
 LD_LIBRARY_PATH="/usr/local/lib:${OO_PS4_TOOLCHAIN}/bin/linux:${LD_LIBRARY_PATH:-}" \
