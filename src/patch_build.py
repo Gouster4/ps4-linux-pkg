@@ -5,7 +5,6 @@ mode = sys.argv[1]
 
 
 def replace_atv_strings(text: str, app_id: str, app_name: str, content_id: str, pkg_dir: str, mb_dir: str) -> str:
-    # Paths and IDs
     text = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, text)
     text = text.replace("/user/app/ps4-android", pkg_dir)
     text = text.replace("/data/android", mb_dir)
@@ -13,7 +12,6 @@ def replace_atv_strings(text: str, app_id: str, app_name: str, content_id: str, 
     text = re.sub(r"\bATVX13001\b", app_id, text)
     text = re.sub(r"\bLNUX00001\b", app_id, text)
 
-    # Disk layout & protocol markers
     text = text.replace("PS4ANDROID13-SPARSE-V015", "PS4LINUX-SPARSE-V015")
     text = text.replace("PS4ANDROID13-SPARSE-V014", "PS4LINUX-SPARSE-V014")
     text = text.replace("atv-launch-control.bin", "launch-control.bin")
@@ -21,7 +19,6 @@ def replace_atv_strings(text: str, app_id: str, app_name: str, content_id: str, 
     text = text.replace("[PS4ATV]", f"[{app_id}]")
     text = text.replace("[LNUX00001]", f"[{app_id}]")
 
-    # Macros, symbols, and build/boot identifiers
     text = text.replace("ATV_PAYLOAD_SHA256", "LINUX_PAYLOAD_SHA256")
     text = text.replace("atv_bundled_payload", "linux_bundled_payload")
     text = text.replace("ATV_CONTROL_PATH", "LINUX_CONTROL_PATH")
@@ -34,7 +31,6 @@ def replace_atv_strings(text: str, app_id: str, app_name: str, content_id: str, 
     text = re.sub(r"\batv_launch_with_progress\b", "linux_launch_with_progress", text)
     text = re.sub(r"\batv_([a-z0-9_]+)\b", r"linux_\1", text)
 
-    # Human-readable titles & slug names (longer phrases before shorter prefixes)
     text = text.replace("Android TV for PS4", app_name)
     text = text.replace("Android-TV-for-PS4", app_name.replace(" ", "-"))
     text = text.replace("Android TV", app_name)
@@ -148,7 +144,6 @@ elif mode == "install-prebuilt":
     src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
     src = replace_atv_strings(src, app_id, app_name, content_id, pkg_dir, mb_dir)
 
-    # Bypass strict data/edition compatibility gating so existing/custom data is not blocked
     src = re.sub(
         r"static int compatible_installation\(void\)\s*\{.*?\n\}",
         "static int compatible_installation(void){\n return 1;\n}",
@@ -170,7 +165,6 @@ elif mode == "install-prebuilt":
         'int length=snprintf(expected,sizeof(expected),"PS4LINUX-SPARSE-V015\\nedition=%d\\n",EDITION_GIB);',
     )
 
-    # Skip optional/unbundled asset helpers when their source fds are -1
     src = src.replace(
         "if(path_stat(target,&st)==0){if(file_equal(files[8],target))return 0;errno=EIO;return -1;}",
         "if(files[8]<0)return 0;\n if(path_stat(target,&st)==0){if(file_equal(files[8],target))return 0;errno=EIO;return -1;}",
@@ -188,8 +182,6 @@ elif mode == "install-prebuilt":
         "if(files[asset]<0)continue;\n if(file_equal(files[asset],target))continue;",
     )
 
-    # Only require boot/multiboot assets that are actually present in /app0/assets;
-    # optional/absent Android-only files (indices 5..10) can have fd == -1.
     old_open_loop = """ const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
  char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);if(files[i]<0){notice("Package content missing. Nothing installed.");goto end;}}"""
     new_open_loop = """ const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
@@ -198,7 +190,6 @@ elif mode == "install-prebuilt":
     if old_open_loop in src:
         src = src.replace(old_open_loop, new_open_loop, 1)
 
-    # Skip system.sfs size check and unbundled components in install_or_boot
     src = src.replace(
         'if(path_stat(ROOT "/system.sfs",&st)||!S_ISREG(st.st_mode)||(uint64_t)st.st_size!=SYSTEM_BYTES){',
         'if(files[6]>=0&&(path_stat(ROOT "/system.sfs",&st)||!S_ISREG(st.st_mode)||(uint64_t)st.st_size!=SYSTEM_BYTES)){',
@@ -296,11 +287,72 @@ elif mode == "boot-stage":
         src = src.replace(old_open, new_open, 1)
     src = src.replace("if(code==ECONNREFUSED){", "if(code==ECONNREFUSED||code==61){", 1)
 
-    # Send the raw multiboot payload embedded from MB_BIN_SRC to GoldHEN BinLoader
-    direct_send_block = """ size_t sent=0;int rc=linux_send_payload(linux_bundled_payload,sizeof(linux_bundled_payload),&sent),saved=errno;
- char line[256];snprintf(line,sizeof(line),"Payload delivery result=%d bytes=%zu/%zu errno=%d.\\n",rc,sent,sizeof(linux_bundled_payload),rc?saved:0);marker(line);
+    fw_selector_code = """extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
+
+static int detect_ps4_fw_code(void) {
+ int osreldate = 0;
+ size_t len = sizeof(osreldate);
+ if (sysctlbyname("kern.osreldate", &osreldate, &len, NULL, 0) == 0 && osreldate > 0) {
+ /* FreeBSD/PS4 osreldate encodes major/minor in hex (e.g. 0x1402 -> 1402) */
+ int major = (osreldate >> 8) & 0xff;
+ int minor = osreldate & 0xff;
+ if (major > 0 && minor < 100) {
+ return major * 100 + minor;
+ }
+ return osreldate;
+ }
+ return 0;
+}
+
+static const unsigned char *select_payload_for_fw(int fw_code, size_t *out_size, const char **out_name) {
+#ifdef LINUX_PAYLOAD_COUNT
+ const linux_payload_entry_t *fallback = NULL;
+ for (size_t i = 0; i < LINUX_PAYLOAD_COUNT; i++) {
+ const linux_payload_entry_t *e = &linux_payload_entries[i];
+ if (fw_code > 0 && e->fw_version == fw_code && e->data && e->size > 0) {
+ *out_size = e->size;
+ if (out_name) *out_name = e->name;
+ return e->data;
+ }
+ if (e->is_generic && e->data && e->size > 0) {
+ if (!fallback || strlen(e->name) < strlen(fallback->name)) {
+ fallback = e;
+ }
+ }
+ }
+ if (fallback) {
+ *out_size = fallback->size;
+ if (out_name) *out_name = fallback->name;
+ return fallback->data;
+ }
+ for (size_t i = 0; i < LINUX_PAYLOAD_COUNT; i++) {
+ const linux_payload_entry_t *e = &linux_payload_entries[i];
+ if (e->data && e->size > 0) {
+ *out_size = e->size;
+ if (out_name) *out_name = e->name;
+ return e->data;
+ }
+ }
+#endif
+ *out_size = linux_bundled_payload_size;
+ if (out_name) *out_name = "multiboot.bin";
+ return linux_bundled_payload;
+}
+"""
+
+    if "static int detect_ps4_fw_code(void)" not in src:
+        anchor = "static void marker(const char *s){"
+        if anchor in src:
+            src = src.replace(anchor, fw_selector_code + "\n" + anchor, 1)
+
+    direct_send_block = """ int fw_code=detect_ps4_fw_code();
+ size_t payload_len=0;const char *chosen_name=NULL;
+ const unsigned char *chosen_buf=select_payload_for_fw(fw_code,&payload_len,&chosen_name);
+ char sel_line[256];snprintf(sel_line,sizeof(sel_line),"Detected FW=%d; selected payload=%s (%zu bytes)\\n",fw_code,chosen_name?chosen_name:"unknown",payload_len);marker(sel_line);
+ size_t sent=0;int rc=linux_send_payload(chosen_buf,payload_len,&sent),saved=errno;
+ char line[256];snprintf(line,sizeof(line),"Payload delivery result=%d bytes=%zu/%zu errno=%d.\\n",rc,sent,payload_len,rc?saved:0);marker(line);
  if(rc)return fail(saved==ECONNREFUSED||saved==61?"Enable GoldHEN > Servers > BinLoader, then open again.":"Payload could not be sent",saved);
- installer_ui_boot_status("Payload sent","Raw multiboot payload sent to BinLoader.");
+ installer_ui_boot_status("Payload sent","Multiboot payload sent to BinLoader.");
  (void)installer_ui_close();
  close_channels();
  return 0;"""
