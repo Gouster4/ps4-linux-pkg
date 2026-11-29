@@ -230,19 +230,6 @@ command -v ld.lld-18 >/dev/null 2>&1 && sudo ln -sf "$(command -v ld.lld-18)" /u
 sudo mkdir -p "${OO_PS4_TOOLCHAIN}/bin/linux" "${OO_PS4_TOOLCHAIN}/include" "${OO_PS4_TOOLCHAIN}/lib"
 sudo chown -R "$(id -u):$(id -g)" "${OO_PS4_TOOLCHAIN}"
 
-clean_go_mod() {
-  local mf="$1"
-  [ -f "$mf" ] || return 0
-  python3 - "$mf" <<'PY'
-import pathlib, re, sys
-p = pathlib.Path(sys.argv[1])
-text = p.read_text(encoding="utf-8", errors="replace")
-text = re.sub(r"replace\s+[^\n]*[A-Za-z]:\\[^\n]*\n?", "", text)
-text = re.sub(r"^\s*[^\n]*[A-Za-z]:\\[^\n]*\n?", "", text, flags=re.M)
-p.write_text(text, encoding="utf-8")
-PY
-}
-
 if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself" ] && command -v go >/dev/null 2>&1; then
   rm -rf /tmp/create-fself
   git clone --depth 1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself
@@ -250,7 +237,7 @@ if [ ! -x "${OO_PS4_TOOLCHAIN}/bin/linux/create-fself" ] && command -v go >/dev/
     cp /tmp/create-fself/cmd/create-fself/go-linux.mod /tmp/create-fself/cmd/create-fself/go.mod
   fi
   for modfile in /tmp/create-fself/cmd/create-fself/go.mod /tmp/create-fself/pkg/fself/go.mod /tmp/create-fself/pkg/oelf/go.mod; do
-    clean_go_mod "$modfile"
+    python3 "${SRC_DIR}/clean_go_mod.py" "$modfile"
   done
   (
     cd /tmp/create-fself
@@ -337,34 +324,13 @@ if [ ! -f "${OO_PS4_TOOLCHAIN}/lib/crt1.o" ]; then
       python3 - "${TMP_SCRIPTS}/oo_releases_all.json" "${TMP_SCRIPTS}/oo_page_${page}.json" <<'PY'
 import json, pathlib, sys
 ap, pp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-c = json.loads(ap.read_text(encoding="utf-8"))
-n = json.loads(pp.read_text(encoding="utf-8"))
-if isinstance(n, list) and n:
-    c.extend(n)
+c, n = json.loads(ap.read_text(encoding="utf-8")), json.loads(pp.read_text(encoding="utf-8"))
+if isinstance(n, list) and n: c.extend(n)
 ap.write_text(json.dumps(c), encoding="utf-8")
 PY
     done
 
-    eval "$(python3 - "${TMP_SCRIPTS}/oo_releases_all.json" <<'PY'
-import json, pathlib, re, shlex, sys
-rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-rels = rels if isinstance(rels, list) else []
-tc_u = tc_t = tc_n = ""
-for r in rels:
-    for a in (r.get("assets") or []):
-        name = a.get("name", "")
-        if re.match(r"^toolchain-llvm-18(\..*)?\.zip$", name) or (name.startswith("toolchain-") and name.endswith(".zip")):
-            tc_u, tc_t, tc_n = a.get("browser_download_url", ""), r.get("tag_name", ""), name
-smp_u = smp_t = smp_n = ""
-for r in rels:
-    for a in (r.get("assets") or []):
-        name = a.get("name", "")
-        if re.match(r"^samples-pkg-llvm-18(\..*)?\.zip$", name) or re.match(r"^samples-elf-llvm-18(\..*)?\.zip$", name) or (name.startswith("samples-") and name.endswith(".zip")):
-            smp_u, smp_t, smp_n = a.get("browser_download_url", ""), r.get("tag_name", ""), name
-for k, v in [("TC_TAG", tc_t), ("TC_NAME", tc_n), ("TC_URL", tc_u), ("SMP_TAG", smp_t), ("SMP_NAME", smp_n), ("SMP_URL", smp_u)]:
-    print(f"{k}={shlex.quote(v)}")
-PY
-)"
+    eval "$(python3 "${SRC_DIR}/select_oo_releases.py" "${TMP_SCRIPTS}/oo_releases_all.json")"
     [ -n "${TC_URL:-}" ] && {
       curl -fSL "${TC_URL}" -o "${TMP_SCRIPTS}/${TC_NAME}"
       extract_archive "${TMP_SCRIPTS}/${TC_NAME}" "${TMP_SCRIPTS}/tc_unpack"
@@ -389,52 +355,7 @@ curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
   "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=20" \
   -o "${TMP_SCRIPTS}/mb_releases.json"
 
-eval "$(python3 - "${TMP_SCRIPTS}/mb_releases.json" "${VRAM}" <<'PY'
-import json, pathlib, shlex, sys
-rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-rels = rels if isinstance(rels, list) else []
-vram = sys.argv[2]
-base_u = base_n = ""
-v1402_u = v1402_n = ""
-krn_u = krn_n = ""
-baikal_krn_u = baikal_krn_n = ""
-ini_u = ini_n = ""
-bargs_u = bargs_n = ""
-mesa_u = mesa_n = ""
-for r in rels:
-    for a in (r.get("assets") or []):
-        name = a.get("name", "")
-        url = a.get("browser_download_url", "")
-        low = name.lower()
-        if not name or not url:
-            continue
-        if name.endswith(".bin"):
-            if ("14.02" in name or "1402" in name) and not v1402_u:
-                v1402_u, v1402_n = url, name
-            elif (f"-{vram}mb" in name or "2048mb" in name or name.startswith("linux-")) and not base_u:
-                base_u, base_n = url, name
-        elif ("mesa" in low) and name.endswith(".tar.xz") and not mesa_u:
-            mesa_u, mesa_n = url, name
-        elif ("baikal" in low) and ("bzimage" in low or "vmlinuz" in low or "kernel" in low) and not baikal_krn_u:
-            baikal_krn_u, baikal_krn_n = url, name
-        elif ("bzImage" in name or "vmlinuz" in name) and not krn_u:
-            krn_u, krn_n = url, name
-        elif ("initramfs" in low) and not ini_u:
-            ini_u, ini_n = url, name
-        elif ("bootargs" in low) and not bargs_u:
-            bargs_u, bargs_n = url, name
-for k, v in [
-    ("MB_LDR_NAME", base_n), ("MB_LDR_URL", base_u),
-    ("MB_1402_NAME", v1402_n), ("MB_1402_URL", v1402_u),
-    ("MB_KRN_NAME", krn_n), ("MB_KRN_URL", krn_u),
-    ("MB_BAIKAL_KRN_NAME", baikal_krn_n), ("MB_BAIKAL_KRN_URL", baikal_krn_u),
-    ("MB_INI_NAME", ini_n), ("MB_INI_URL", ini_u),
-    ("MB_BARGS_NAME", bargs_n), ("MB_BARGS_URL", bargs_u),
-    ("MB_MESA_NAME", mesa_n), ("MB_MESA_URL", mesa_u),
-]:
-    print(f"{k}={shlex.quote(v)}")
-PY
-)"
+eval "$(python3 "${SRC_DIR}/parse_mb_releases.py" "${TMP_SCRIPTS}/mb_releases.json" "${VRAM}")"
 
 download_mb_asset() {
   local url="$1"
@@ -461,199 +382,12 @@ if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
 fi
 
 # --- 6. Bypass checks, patch Python compat, & rewrite app ID/paths ---
-bypass_build_checks() {
-  python3 - "${ATV_REL}" <<'PY'
-import pathlib, re, sys
-
-rel = pathlib.Path(sys.argv[1])
-targets = [
-    rel / "prepare-build.py",
-    rel / "build-kexec.py",
-    rel / "build-payload.py",
-    rel / "embed-payload.py",
-    rel / "build-release.py",
-]
-
-file_digest_shim = """import hashlib as _atv_hashlib
-if not hasattr(_atv_hashlib, "file_digest"):
-    def _atv_file_digest(file_obj, digest, _bufsize=65536):
-        h = _atv_hashlib.new(digest)
-        while True:
-            chunk = file_obj.read(_bufsize)
-            if not chunk:
-                break
-            h.update(chunk)
-        return h
-    _atv_hashlib.file_digest = _atv_file_digest
-"""
-
-for path in targets:
-    if not path.exists():
-        continue
-    text = path.read_text(encoding="utf-8", errors="replace")
-    text = re.sub(r";\s*assert\s+[^\n;]+", "", text)
-    text = re.sub(r":\s*assert\s+[^\n]+", ": pass  # bypassed inline assert", text)
-    text = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass  # bypassed assert", text)
-    if path.name == "build-payload.py":
-        if "'-std=gnu11'" not in text:
-            text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
-        text = text.replace("< 1024*1024", "< 64*1024*1024")
-    if path.name == "embed-payload.py":
-        text = text.replace(
-            "if hashlib.sha256(blob).hexdigest()!=EXPECTED:",
-            "if False:  # bypassed EXPECTED hash check",
-        )
-        text = text.replace("< 1024*1024", "< 64*1024*1024")
-        text = text.replace(
-            "image=bytearray(max(h[3]+h[5] for h in sections)-entry)",
-            "image=bytearray(max([h[3]+h[5] for h in sections], default=entry+1)-entry)",
-        )
-    if "file_digest" in text and "_atv_file_digest" not in text:
-        text = file_digest_shim + text
-    path.write_text(text, encoding="utf-8")
-PY
-}
-
-bypass_build_checks
-
-apply_id_and_path_patches() {
-  python3 - "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}" <<'PY'
-import pathlib, re, sys
-
-work_dir = pathlib.Path(sys.argv[1])
-app_id = sys.argv[2]
-app_name = sys.argv[3]
-content_id = sys.argv[4]
-pkg_dir = sys.argv[5]
-mb_dir = sys.argv[6]
-
-targets = [
-    work_dir / "prepared",
-    work_dir / "android-tv-ps4",
-    work_dir / "package",
-]
-exts = {".py", ".c", ".h", ".cpp", ".hpp", ".sh", ".s", ".S", ".json", ".txt", ".xml", ".gp4", ".mk", ".sfo"}
-
-for base in targets:
-    if not base.exists():
-        continue
-    for f in base.rglob("*"):
-        if not f.is_file() or f.suffix not in exts:
-            continue
-        try:
-            raw = f.read_bytes()
-        except Exception:
-            continue
-        if b"ATVX13001" in raw:
-            f.write_bytes(raw.replace(b"ATVX13001", app_id.encode("ascii")))
-        try:
-            txt = f.read_text(encoding="utf-8")
-        except Exception:
-            continue
-        new_txt = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, txt)
-        new_txt = new_txt.replace("/user/app/ps4-android", pkg_dir)
-        new_txt = new_txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
-        new_txt = re.sub(r"\bATVX13001\b", app_id, new_txt)
-        new_txt = new_txt.replace("Android TV for PS4", app_name)
-        new_txt = new_txt.replace("Android TV", app_name).replace("android-tv", app_id.lower())
-        new_txt = new_txt.replace("/data/android", mb_dir)
-        if new_txt != txt:
-            f.write_text(new_txt, encoding="utf-8")
-            print("Updated path/ID in:", f)
-PY
-}
-
-apply_id_and_path_patches
+python3 "${SRC_DIR}/patch_build.py" bypass-checks "${ATV_REL}"
+python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
 
 # --- 6b. Patch install-prebuilt.c & boot-stage.c for /data/linux/boot and /user/home/ps4-mesa.tar.xz ---
-python3 - "${ATV_REL}/source/install-prebuilt.c" "${MB_BOOT_PARENT}" "${MB_HOME_DIR}" "${PKG_INSTALL_DIR}" <<'PY'
-import pathlib, re, sys
-
-p = pathlib.Path(sys.argv[1])
-boot_parent = sys.argv[2]
-home_dir = sys.argv[3]
-pkg_dir = sys.argv[4]
-src = p.read_text(encoding="utf-8")
-
-src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
-src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
-src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
-
-lines = src.splitlines(keepends=True)
-out_lines = []
-for line in lines:
-    stripped = line.lstrip()
-    if (
-        re.search(r'\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata)\b', line)
-        and '{' not in line
-        and '}' not in line
-        and not stripped.startswith(('if', 'else'))
-        and stripped.endswith(';')
-    ):
-        out_lines.append('/* skipped partition step: ' + line.rstrip('\r\n') + ' */\n')
-    else:
-        out_lines.append(line)
-
-src = ''.join(out_lines)
-
-mesa_helper = f"""
-#ifndef O_NOFOLLOW
-#define O_NOFOLLOW 0
-#endif
-
-static int install_multiboot_mesa(void){{
- const char *src_path=ASSET_ROOT "/ps4-mesa.tar.xz";
- const char *dst_dir="{home_dir}";
- const char *dst_path="{home_dir}/ps4-mesa.tar.xz";
- const char *stage_path="{home_dir}/ps4-mesa.tar.xz.part";
- struct stat st;
- if(mkdir(dst_dir,0755)&&errno!=EEXIST)return -1;
- if(path_stat(src_path,&st))return 0;
- int in_fd=open(src_path,O_RDONLY|O_NOFOLLOW);
- if(in_fd<0)return -1;
- int out_fd=open(stage_path,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0644);
- if(out_fd<0){{int e=errno;close(in_fd);errno=e;return -1;}}
- int rc=ps4_copy_image(in_fd,out_fd,(uint64_t)st.st_size,NULL),e=errno;
- close(in_fd);
- if(close(out_fd)&&rc==0){{rc=-1;e=errno;}}
- if(rc){{unlink(stage_path);errno=e;return -1;}}
- if(rename(stage_path,dst_path)){{e=errno;unlink(stage_path);errno=e;return -1;}}
- return 0;
-}}
-"""
-
-if "static int install_multiboot_mesa(void)" not in src:
-    anchor = "static int installation_ready(void){"
-    if anchor in src:
-        src = src.replace(anchor, mesa_helper + "\n" + anchor, 1)
-    src = src.replace(
-        "if(install_boot()){boot_failure(",
-        "if(install_multiboot_mesa()){failure(\"Cannot install ps4-mesa.tar.xz to /user/home\");return;}\n  if(install_boot()){boot_failure(",
-    )
-
-p.write_text(src, encoding="utf-8")
-print("Patched install-prebuilt.c")
-PY
-
-python3 - "${ATV_REL}/source/boot-stage.c" "${PKG_INSTALL_DIR}" <<'PY'
-import pathlib, re, sys
-
-p = pathlib.Path(sys.argv[1])
-pkg_dir = sys.argv[2]
-src = p.read_text(encoding="utf-8")
-
-src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
-src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
-old_open = """ (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
-new_open = """ (void)mkdir(ROOT,0755);
- (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
-if old_open in src:
-    src = src.replace(old_open, new_open, 1)
-src = src.replace("if(code==ECONNREFUSED){", "if(code==ECONNREFUSED||code==61){", 1)
-
-p.write_text(src, encoding="utf-8")
-print("Patched boot-stage.c")
-PY
+python3 "${SRC_DIR}/patch_build.py" install-prebuilt "${ATV_REL}/source/install-prebuilt.c" "${MB_BOOT_PARENT}" "${MB_HOME_DIR}" "${PKG_INSTALL_DIR}"
+python3 "${SRC_DIR}/patch_build.py" boot-stage "${ATV_REL}/source/boot-stage.c" "${PKG_INSTALL_DIR}"
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
@@ -703,43 +437,7 @@ fi
 : > "${ASSETS_DIR}/linux.elf"
 
 # --- 8. Patch bootargs.txt with VRAM from config ---
-patch_bootargs_vram() {
-  local bootargs_out="${ASSETS_DIR}/bootargs.txt"
-
-  python3 - "${MB_DL_DIR}" "${bootargs_out}" "${VRAM}" <<'PY'
-import pathlib, re, sys
-
-dl_dir = pathlib.Path(sys.argv[1])
-out_path = pathlib.Path(sys.argv[2])
-vram = int(sys.argv[3])
-
-raw_text = ""
-for cand in sorted(dl_dir.glob("*bootargs*")):
-    if cand.is_file() and cand.stat().st_size > 0:
-        raw_text = cand.read_text(encoding="utf-8", errors="replace")
-        print(f"Loaded bootargs from release download: {cand}")
-        break
-
-if not raw_text:
-    raw_text = "console=tty0"
-    print("Warning: No bootargs asset found in downloads; using default cmdline")
-
-line = re.sub(r"[\r\n]+", " ", raw_text)
-line = re.sub(r"\s+", " ", line).strip()
-
-vram_token = f"vram={vram}"
-if re.search(r"\bvram=\d+\b", line):
-    line = re.sub(r"\bvram=\d+\b", vram_token, line)
-else:
-    line = f"{line} {vram_token}".strip()
-
-out_path.parent.mkdir(parents=True, exist_ok=True)
-out_path.write_text(line + "\n", encoding="utf-8")
-print(f"Wrote bootargs.txt -> {out_path}: {line}")
-PY
-}
-
-patch_bootargs_vram
+python3 "${SRC_DIR}/patch_bootargs.py" "${MB_DL_DIR}" "${ASSETS_DIR}/bootargs.txt" "${VRAM}"
 
 # --- 9. Stage boot files & ps4-mesa.tar.xz, align build-release.py, and build PKG ---
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
@@ -785,50 +483,8 @@ ensure_clang_18
 ensure_pil
 ensure_libssl
 
-apply_id_and_path_patches
-
-python3 - "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}" <<'PY'
-import pathlib, re, sys
-
-rel = pathlib.Path(sys.argv[1])
-app_id, content_id, app_name = sys.argv[2], sys.argv[3], sys.argv[4]
-has_baikal = sys.argv[5] == "1"
-
-prep_py = rel / "prepare-build.py"
-if prep_py.exists():
-    ptxt = prep_py.read_text(encoding="utf-8")
-    ptxt = re.sub(r"'CONTENT_ID'\s*:\s*'[^']*'", f"'CONTENT_ID':'{content_id}'", ptxt)
-    ptxt = re.sub(r"'TITLE_ID'\s*:\s*'[^']*'", f"'TITLE_ID':'{app_id}'", ptxt)
-    ptxt = re.sub(r"'TITLE'\s*:\s*'[^']*'", f"'TITLE':'{app_name}'", ptxt)
-    prep_py.write_text(ptxt, encoding="utf-8")
-
-rel_py = rel / "build-release.py"
-if rel_py.exists():
-    txt = rel_py.read_text(encoding="utf-8")
-    txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
-    if has_baikal:
-        assets_tuple = "{'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
-    else:
-        assets_tuple = "{'data-gib.txt','bzImage','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
-        txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "'bzImage',", txt)
-        txt = re.sub(r",\s*([\]\)\}])", r"\1", txt)
-    txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
-    txt = re.sub(
-        r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
-        "pass  # custom multiboot initramfs",
-        txt,
-    )
-    txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
-    txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
-    rel_py.write_text(txt, encoding="utf-8")
-
-if not has_baikal:
-    for code_file in rel.rglob("*"):
-        if code_file.is_file() and code_file.suffix in {".c", ".h", ".py", ".sh"} and code_file.name != "build-release.py":
-            ctext = code_file.read_text(encoding="utf-8", errors="ignore")
-            if "bzImage-baikal" in ctext:
-                code_file.write_text(ctext.replace("bzImage-baikal", "bzImage"), encoding="utf-8")
-PY
+python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
+python3 "${SRC_DIR}/patch_release_meta.py" "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}"
 
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
@@ -836,7 +492,7 @@ python3 "${ATV_REL}/prepare-build.py" \
   --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
   --output "${WORK_DIR}/prepared"
 
-apply_id_and_path_patches
+python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
 
 copy_from_src "${SRC_DIR}/build-payload.py" "${ATV_REL}/build-payload.py" 1
 chmod +x "${ATV_REL}/build-payload.py"
@@ -847,9 +503,7 @@ python3 - "${WORK_DIR}/package/boot-inputs.h" "${MULTIBOOT_DIR}" "${PKG_INSTALL_
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 mb_dir, pkg_dir = sys.argv[2], sys.argv[3]
-txt = p.read_text(encoding="utf-8")
-txt = txt.replace("@ATV_BOOT_DIR@", mb_dir).replace("@ATV_CONTROL_PATH@", f"{pkg_dir}/launch-control.bin").replace("@ATV_RESULT_PATH@", f"{pkg_dir}/launch-result.bin")
-p.write_text(txt, encoding="utf-8")
+p.write_text(p.read_text(encoding="utf-8").replace("@ATV_BOOT_DIR@", mb_dir).replace("@ATV_CONTROL_PATH@", f"{pkg_dir}/launch-control.bin").replace("@ATV_RESULT_PATH@", f"{pkg_dir}/launch-result.bin"), encoding="utf-8")
 PY
 
 MB_BIN_SRC="${MB_BIN_SRC:-}" \
