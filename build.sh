@@ -21,6 +21,7 @@ PKG_OUT_DIR="${WORK_DIR}/pkg-out"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
 TMP_SCRIPTS="/tmp/wf_scripts"
 SSL_COMPAT_DIR="${TMP_SCRIPTS}/ssl-compat"
+MULTIBOOT_DIR="/data/linux"
 
 mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package" "${SSL_COMPAT_DIR}"
 
@@ -65,7 +66,7 @@ if [ "${#APP_ID}" -ne 9 ]; then
 fi
 
 PKG_INSTALL_DIR="/user/app/${APP_ID}"
-echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}"
+echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_dir=${MULTIBOOT_DIR}"
 
 # --- 2. Clone repos & pinned PS4 SDKs ---
 [ -d "${MB_DIR}/.git" ] || git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git "${MB_DIR}"
@@ -454,63 +455,12 @@ download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
 [ -z "${LOADER}" ] && [ -n "${MB_LDR_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_LDR_NAME}" ] && LOADER="${MB_DL_DIR}/${MB_LDR_NAME}"
 [ -z "${LOADER_1402}" ] && [ -n "${MB_1402_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_1402_NAME}" ] && LOADER_1402="${MB_DL_DIR}/${MB_1402_NAME}"
 
-# --- 5. Unpack & patch downloaded initramfs (leaving /user/home untouched) ---
+# --- 5. Keep downloaded initramfs targeting /data/linux (default multiboot location) ---
 if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
-  INI_SRC="${MB_DL_DIR}/${MB_INI_NAME}"
-  INI_UNPACK="${TMP_SCRIPTS}/initramfs_unpacked"
-  INI_REPACKED="${TMP_SCRIPTS}/initramfs_repacked.cpio.gz"
-  rm -rf "${INI_UNPACK}" "${INI_REPACKED}"
-  mkdir -p "${INI_UNPACK}"
-
-  MAGIC=$(file -b "${INI_SRC}" 2>/dev/null || true)
-  echo "Initramfs file info: ${MAGIC}"
-
-  case "${MAGIC}" in
-    *gzip*)
-      (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || true
-      ;;
-    *XZ*|*xz*)
-      (cd "${INI_UNPACK}" && xz -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || true
-      ;;
-    *Zstandard*|*zstd*)
-      (cd "${INI_UNPACK}" && zstd -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || true
-      ;;
-    *cpio*)
-      (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}") || true
-      ;;
-    *)
-      (cd "${INI_UNPACK}" && gzip -dc "${INI_SRC}" | cpio -idm --no-absolute-filenames) || \
-      (cd "${INI_UNPACK}" && cpio -idm --no-absolute-filenames < "${INI_SRC}") || true
-      ;;
-  esac
-
-  if [ -n "$(ls -A "${INI_UNPACK}" 2>/dev/null)" ]; then
-    python3 - "${INI_UNPACK}" "${PKG_INSTALL_DIR}" <<'PY'
-import pathlib, sys
-root = pathlib.Path(sys.argv[1])
-pkg_dir = sys.argv[2].encode("utf-8")
-for p in root.rglob("*"):
-    if p.is_file() and not p.is_symlink():
-        try:
-            raw = p.read_bytes()
-            if b"/data/linux" in raw or b"/data/payloads" in raw:
-                p.write_bytes(raw.replace(b"/data/linux", pkg_dir).replace(b"/data/payloads", pkg_dir))
-                print("Patched inside initramfs:", p)
-        except Exception as e:
-            print("Skip file:", p, e)
-PY
-    (
-      cd "${INI_UNPACK}"
-      find . -mindepth 1 -print0 | cpio --null -o -H newc 2>/dev/null | gzip -9 > "${INI_REPACKED}"
-    )
-    cp -f "${INI_REPACKED}" "${INI_SRC}"
-    echo "Repacked initramfs -> ${INI_SRC}"
-  else
-    echo "Warning: Could not unpack ${INI_SRC} as cpio archive; keeping downloaded initramfs as-is."
-  fi
+  echo "Using downloaded initramfs as-is for ${MULTIBOOT_DIR}: ${MB_DL_DIR}/${MB_INI_NAME}"
 fi
 
-# --- 6. Bypass checks, patch Python 3.10 compat, & rewrite paths/title ID in android-tv-ps4 ---
+# --- 6. Bypass checks, patch Python 3.10 compat, & rewrite app paths/title ID in android-tv-ps4 ---
 bypass_build_checks() {
   python3 - "${ATV_REL}" <<'PY'
 import pathlib, re, sys
@@ -613,8 +563,7 @@ for base in targets:
             txt = f.read_text(encoding="utf-8")
         except Exception:
             continue
-        new_txt = txt.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
-        new_txt = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, new_txt)
+        new_txt = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, txt)
         new_txt = new_txt.replace("/user/app/ps4-android", pkg_dir)
         new_txt = re.sub(r"\bATVX13001\b", app_id, new_txt)
         new_txt = new_txt.replace("Android TV", app_name).replace("android-tv", app_id.lower())
@@ -626,11 +575,53 @@ PY
 
 apply_id_and_path_patches
 
-python3 - "${ATV_REL}/source/install-prebuilt.c" <<'PY'
+# --- 6b. Copy only present Linux boot assets from /app0/assets to /data/linux (default multiboot location) ---
+python3 - "${ATV_REL}/source/install-prebuilt.c" "${MULTIBOOT_DIR}" <<'PY'
 import pathlib, re, sys
 
 p = pathlib.Path(sys.argv[1])
+mb_dir = sys.argv[2]
 src = p.read_text(encoding="utf-8")
+
+helper_code = f"""
+static int copy_fd_to_multiboot(int src_fd, const char *dst_path) {{
+ if (src_fd < 0) return 0;
+ struct stat src_st;
+ if (fstat(src_fd, &src_st) != 0 || src_st.st_size <= 0) return 0;
+ struct stat dst_st;
+ if (stat(dst_path, &dst_st) == 0 && dst_st.st_size == src_st.st_size) return 0;
+ (void)lseek(src_fd, 0, SEEK_SET);
+ int out_fd = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+ if (out_fd < 0) return -1;
+ char buf[65536];
+ for (;;) {{
+  ssize_t r = read(src_fd, buf, sizeof(buf));
+  if (r < 0) {{ close(out_fd); return -1; }}
+  if (r == 0) break;
+  ssize_t off = 0;
+  while (off < r) {{
+   ssize_t w = write(out_fd, buf + off, (size_t)(r - off));
+   if (w <= 0) {{ close(out_fd); return -1; }}
+   off += w;
+  }}
+ }}
+ (void)fsync(out_fd);
+ close(out_fd);
+ return 0;
+}}
+
+static int stage_linux_to_multiboot(void *arg) {{
+ (void)arg;
+ (void)mkdir("{mb_dir}", 0755);
+ for (int i = 0; i < BASE_ASSET_COUNT; i++) {{
+  if (files[i] < 0) continue;
+  char dst[256];
+  snprintf(dst, sizeof(dst), "{mb_dir}/%s", names[i]);
+  if (copy_fd_to_multiboot(files[i], dst) != 0) return -1;
+ }}
+ return 0;
+}}
+"""
 
 old_loop = """ for(int i=0;i<ASSET_COUNT;i++){
 #ifdef RECOVERY_ONLY
@@ -644,15 +635,17 @@ new_loop = """ for(int i=0;i<ASSET_COUNT;i++){
  const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
  char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);
  }
- boot_requested=1;"""
+ if(ps4_as_root(stage_linux_to_multiboot,NULL)){boot_requested=0;notice("Could not copy Linux boot files to /data/linux.");}
+ else{boot_requested=1;}"""
 
 assert old_loop in src, "Expected asset open loop not found in install-prebuilt.c"
+src = src.replace("int main(void){", helper_code + "\nint main(void){", 1)
 src = src.replace(old_loop, new_loop, 1)
 src = re.sub(r"\nend:\n", "\n", src, count=1)
 src = src.replace("if(!boot_requested)sceKernelUsleep(10000000);", "if(!boot_requested)sceKernelUsleep(100000);", 1)
 
 p.write_text(src, encoding="utf-8")
-print("Patched install-prebuilt.c to bypass 'Package content missing' and enter boot_requested=1")
+print(f"Patched install-prebuilt.c to stage Linux boot files into {mb_dir}")
 PY
 
 python3 - "${ATV_REL}/source/boot-stage.c" <<'PY'
@@ -727,74 +720,37 @@ write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 7. Build multi-firmware loader across all PS4_* defines in magic.h & stage .elf ---
+# --- 7. Wrap downloaded ps4-multiboot .bin asset into an ELF via objcopy + ld -r ---
 rm -rf "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 mkdir -p "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 
-if [ -f "${ATV_REL}/build-kexec.py" ]; then
-  python3 "${ATV_REL}/build-kexec.py" "${KEXEC_OUT_DIR}"
+MB_BIN_SRC="${LOADER_1402:-${LOADER:-}}"
+if [ -z "${MB_BIN_SRC}" ] || [ ! -s "${MB_BIN_SRC}" ]; then
+  MB_BIN_SRC=$(find "${MB_DL_DIR}" -maxdepth 1 -type f -name "*.bin" -size +0c | head -n 1 || true)
+fi
+
+if [ -n "${MB_BIN_SRC}" ] && [ -s "${MB_BIN_SRC}" ]; then
+  MB_SEC_OBJ="${KEXEC_OUT_DIR}/mb_loader.o"
+  MB_ELF_OUT="${ASSETS_DIR}/loader-multiboot.elf"
+  objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
+    --rename-section .data=.multiboot_bin,alloc,load,readonly,data \
+    "${MB_BIN_SRC}" "${MB_SEC_OBJ}"
+  ld -r "${MB_SEC_OBJ}" -o "${MB_ELF_OUT}"
+  echo "Wrapped ${MB_BIN_SRC} -> ${MB_ELF_OUT}"
 else
-  python3 - "${LOADER_SRC_DIR}/magic.h" "${KEXEC_COMMON_DIR}" "${KEXEC_OUT_DIR}" <<'PY'
-import pathlib, re, subprocess, sys
-magic_h, src_dir, out_dir = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
-defines = re.findall(r'^#(?:if|elif) defined\s+(PS4_\d+_\d+)|^#ifdef\s+(PS4_\d+_\d+)', magic_h.read_text(), re.M)
-defines = [a or b for a, b in defines]
-images = []
-for d in defines:
-    major, minor = d.split('_')[1:]
-    fw = int(major) * 100 + int(minor)
-    bdir = out_dir / 'kexec' / d
-    bdir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['make', '-s', '-C', str(src_dir), 'FW_DEFINE=' + d, 'BUILD_DIR=' + str(bdir), 'clean'], check=True)
-    subprocess.run(['make', '-s', '-C', str(src_dir), 'FW_DEFINE=' + d, 'BUILD_DIR=' + str(bdir),
-                    'EXTRA_CFLAGS=-fcf-protection=none -mno-sse -mno-sse2 -mno-mmx -msoft-float'], check=True)
-    blob = (bdir / 'kexec.bin').read_bytes()
-    images.append((fw, blob))
-(out_dir / 'kexec/kexec.bin').write_bytes(dict(images)[1352])
-data = b''.join(blob for _, blob in images)
-rows = [','.join('0x%02x' % b for b in data[i:i+16]) for i in range(0, len(data), 16)]
-table = []
-offset = 0
-for fw, blob in images:
-    table.append('{%d,%d,%d}' % (fw, offset, len(blob)))
-    offset += len(blob)
-(out_dir / 'kexec-images.h').write_text(
-    'struct atv_kexec_image{unsigned short firmware;unsigned int offset,bytes;};\n'
-    '#define ATV_KEXEC_MAX_BYTES %d\n' % max(len(b) for _, b in images) +
-    'static const struct atv_kexec_image atv_kexec_images[]={' + ','.join(table) + '};\n'
-    'static const unsigned char atv_kexec_data[]={\n' + ',\n'.join(rows) + '\n};\n')
-PY
+  echo "Warning: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
 fi
 
-MULTI_ELF="${KEXEC_OUT_DIR}/kexec-all-fw.elf"
-mapfile -t FW_ELFS < <(find "${KEXEC_OUT_DIR}/kexec" -name "kexec.elf" -type f | sort)
-if [ "${#FW_ELFS[@]}" -gt 0 ]; then
-  OBJ_ARGS=()
-  IDX=0
-  for elf_file in "${FW_ELFS[@]}"; do
-    sec_obj="${KEXEC_OUT_DIR}/fw_${IDX}.o"
-    objcopy -O binary "$elf_file" "${KEXEC_OUT_DIR}/fw_${IDX}.bin"
-    objcopy -I binary -O elf64-x86-64 -B i386:x86-64 \
-      --rename-section .data=".kexec_fw_${IDX},alloc,load,readonly,data" \
-      "${KEXEC_OUT_DIR}/fw_${IDX}.bin" "$sec_obj"
-    OBJ_ARGS+=("$sec_obj")
-    IDX=$((IDX + 1))
-  done
-  ld -r "${OBJ_ARGS[@]}" -o "${MULTI_ELF}"
-  cp -f "${MULTI_ELF}" "${ASSETS_DIR}/loader-all-fw.elf"
-  echo "Built multi-firmware ELF loader (${#FW_ELFS[@]} firmwares): ${MULTI_ELF}"
-fi
-
-# --- 8. Patch: Load bootargs from ps4-multiboot releases, apply .ini VRAM, and add fallback in boot-payload.c ---
+# --- 8. Patch: Load bootargs from ps4-multiboot releases, apply .ini VRAM, and read from /data/linux ---
 patch_bootargs_and_payload() {
   local bootargs_out="${ASSETS_DIR}/bootargs.txt"
   local payload_c="${ATV_REL}/source/boot-payload.c"
   local payload_json="${WORK_DIR}/package/payload-build.json"
 
-  python3 - "${MB_DL_DIR}" "${TMP_SCRIPTS}/mb_releases.json" "${bootargs_out}" "${VRAM}" "${PKG_INSTALL_DIR}" "${payload_c}" "${payload_json}" "${GH_TOKEN:-}" <<'PY'
+  python3 - "${MB_DL_DIR}" "${TMP_SCRIPTS}/mb_releases.json" "${bootargs_out}" "${VRAM}" "${MULTIBOOT_DIR}" "${payload_c}" "${payload_json}" "${GH_TOKEN:-}" <<'PY'
 import hashlib, json, pathlib, re, sys, urllib.request
 
-dl_dir_str, rel_json_str, out_str, vram_str, pkg_dir, payload_c_str, payload_json_str, gh_token = sys.argv[1:]
+dl_dir_str, rel_json_str, out_str, vram_str, mb_dir, payload_c_str, payload_json_str, gh_token = sys.argv[1:]
 dl_dir = pathlib.Path(dl_dir_str)
 rel_json = pathlib.Path(rel_json_str)
 vram = int(vram_str)
@@ -849,7 +805,7 @@ if not raw_text:
 
 line = re.sub(r"[\r\n]+", " ", raw_text)
 line = re.sub(r"\s+", " ", line).strip()
-line = line.replace("/data/linux", pkg_dir).replace("/data/payloads", pkg_dir)
+line = line.replace("/data/payloads", mb_dir)
 
 vram_token = f"vram={vram}"
 if re.search(r"\bvram=\d+\b", line):
@@ -872,7 +828,6 @@ static size_t atv_cstr_len(const char *s) {{
 }}
 static int atv_read_bootargs_with_fallback(char *args, size_t args_cap) {{
  static const char *const candidates[] = {{
-  "/app0/assets/bootargs.txt",
   "/data/linux/bootargs.txt",
   "/data/linux/boot/bootargs.txt",
   ATV_BOOT_DIR "/bootargs.txt"
@@ -911,7 +866,7 @@ if marker not in c_src:
     c_src = c_src.replace("static int control_fd=-1;", helper + "\nstatic int control_fd=-1;", 1)
     c_src = c_src.replace(old_block, new_block, 1)
     payload_c.write_text(c_src, encoding="utf-8")
-    print(f"Patched default->PKG fallback bootargs reader into {payload_c}")
+    print(f"Patched /data/linux bootargs reader into {payload_c}")
 
 if payload_json.exists():
     data = json.loads(payload_json.read_text(encoding="utf-8"))
@@ -968,8 +923,8 @@ python3 "${ATV_REL}/prepare-build.py" \
 apply_id_and_path_patches
 
 mkdir -p "${WORK_DIR}/package/kexec"
-cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
-cp -f "${KEXEC_OUT_DIR}/kexec-images.h" "${WORK_DIR}/package/kexec-images.h"
+[ -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" ] && cp -f "${KEXEC_OUT_DIR}/kexec/kexec.bin" "${WORK_DIR}/package/kexec/kexec.bin"
+[ -f "${KEXEC_OUT_DIR}/kexec-images.h" ] && cp -f "${KEXEC_OUT_DIR}/kexec-images.h" "${WORK_DIR}/package/kexec-images.h"
 
 write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 
@@ -1004,8 +959,8 @@ else
   write_payload_fallback_header
 fi
 
-KEXEC_BIN_SHA=$(sha256sum "${WORK_DIR}/package/kexec/kexec.bin" | awk '{print $1}')
-if [ -f "${ATV_REL}/build-payload.py" ]; then
+if [ -f "${WORK_DIR}/package/kexec/kexec.bin" ] && [ -f "${ATV_REL}/build-payload.py" ]; then
+  KEXEC_BIN_SHA=$(sha256sum "${WORK_DIR}/package/kexec/kexec.bin" | awk '{print $1}')
   python3 - "${ATV_REL}/build-payload.py" "${KEXEC_BIN_SHA}" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -1016,10 +971,9 @@ p.write_text(txt, encoding="utf-8")
 PY
 fi
 
-if [ ! -f "${WORK_DIR}/package/boot-inputs.h" ]; then
-  cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
+cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
 #pragma once
-#define ATV_BOOT_DIR "${PKG_INSTALL_DIR}"
+#define ATV_BOOT_DIR "${MULTIBOOT_DIR}"
 #define ATV_CONTROL_PATH "${PKG_INSTALL_DIR}/launch-control.bin"
 #define ATV_RESULT_PATH "${PKG_INSTALL_DIR}/launch-result.bin"
 #define ATV_KERNEL_BYTES 0
@@ -1029,7 +983,6 @@ if [ ! -f "${WORK_DIR}/package/boot-inputs.h" ]; then
 #define ATV_INITRD_BYTES 0
 #define ATV_INITRD_CRC32 0U
 EOF
-fi
 
 if [ -z "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/build-release.py" ]; then
   python3 - "${ATV_REL}/build-release.py" <<'PY'
