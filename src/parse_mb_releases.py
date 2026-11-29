@@ -3,7 +3,6 @@ import json, pathlib, shlex, sys
 
 rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 rels = rels if isinstance(rels, list) else []
-vram = sys.argv[2]
 
 base_candidates = []
 v1402_candidates = []
@@ -34,7 +33,7 @@ for r in rels:
                 bin_assets[name] = url
             if "14.02" in name or "1402" in name:
                 v1402_candidates.append((len(name), low, name, url))
-            elif f"-{vram}mb" in low or "2048mb" in low or low.startswith("linux-"):
+            elif "2048mb" in low or low.startswith("linux-"):
                 base_candidates.append((len(name), low, name, url))
         elif ("mesa" in low) and name.endswith(".tar.xz") and not mesa_u:
             mesa_u, mesa_n = url, name
