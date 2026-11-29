@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import pathlib, re, shlex, sys
+import pathlib, shlex, sys
 
 cfg_path = pathlib.Path(sys.argv[1])
 mb_boot_parent = sys.argv[2]
@@ -54,6 +54,8 @@ for k, v in [
     ("APP_NAME", app_name),
     ("VRAM", vram),
     ("PKG_INSTALL_DIR", pkg_install_dir),
+    ("MB_BOOT_PARENT", mb_boot_parent),
+    ("MB_HOME_DIR", mb_home_dir),
 ]:
     print(f"{k}={shlex.quote(v)}")
 
