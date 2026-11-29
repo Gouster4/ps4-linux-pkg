@@ -18,6 +18,7 @@ PKG_OUT_DIR="${WORK_DIR}/pkg-out"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
 TMP_SCRIPTS="/tmp/wf_scripts"
 MULTIBOOT_DIR="/data/linux"
+MB_BOOT_PARENT="/data/linux"
 
 mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
 
@@ -62,7 +63,7 @@ if [ "${#APP_ID}" -ne 9 ]; then
 fi
 
 PKG_INSTALL_DIR="/user/app/${APP_ID}"
-echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_dir=${MULTIBOOT_DIR}"
+echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_dir=${MULTIBOOT_DIR}, boot_parent=${MB_BOOT_PARENT}"
 
 # --- 2. Clone source repos & pinned PS4 SDKs ---
 [ -d "${WORK_DIR}/android-tv-ps4/.git" ] || git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git "${WORK_DIR}/android-tv-ps4"
@@ -424,7 +425,7 @@ if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
   echo "Using downloaded initramfs untouched: ${MB_DL_DIR}/${MB_INI_NAME}"
 fi
 
-# --- 6. Bypass checks, patch Python compat, & rewrite app ID/paths + /data/linux extraction target ---
+# --- 6. Bypass checks, patch Python compat, & rewrite app ID/paths + /data/linux/boot target ---
 bypass_build_checks() {
   python3 - "${ATV_REL}" <<'PY'
 import pathlib, re, sys
@@ -526,20 +527,22 @@ PY
 
 apply_id_and_path_patches
 
-# --- 6b. Let android-tv-ps4 handle asset extraction to /data/linux; skip only data partition ---
-python3 - "${ATV_REL}/source/install-prebuilt.c" "${MULTIBOOT_DIR}" "${PKG_INSTALL_DIR}" <<'PY'
+# --- 6b. Extract multiboot boot files into /data/linux/boot and leave distros optional ---
+python3 - "${ATV_REL}/source/install-prebuilt.c" "${MULTIBOOT_DIR}" "${MB_BOOT_PARENT}" "${PKG_INSTALL_DIR}" <<'PY'
 import pathlib, re, sys
 
 p = pathlib.Path(sys.argv[1])
 mb_dir = sys.argv[2]
-pkg_dir = sys.argv[3]
+boot_parent = sys.argv[3]
+pkg_dir = sys.argv[4]
 src = p.read_text(encoding="utf-8")
 
 src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
+src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
 src = src.replace('"/data/android"', f'"{mb_dir}"')
 
-# Avoid orphaning 'else if' branches when commenting out an 'if' line containing system.sfs/data/userdata
+# Avoid orphaning 'else if' branches when skipping Android system/data partition checks
 lines = src.splitlines(keepends=True)
 out_lines = []
 prev_commented_if = False
@@ -562,7 +565,7 @@ for line in lines:
         prev_commented_if = False
 
 p.write_text(''.join(out_lines), encoding="utf-8")
-print("Patched install-prebuilt.c safely")
+print("Patched install-prebuilt.c to extract boot files into /data/linux/boot")
 PY
 
 python3 - "${ATV_REL}/source/boot-stage.c" "${PKG_INSTALL_DIR}" <<'PY'
