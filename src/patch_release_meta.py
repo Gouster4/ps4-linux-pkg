@@ -6,7 +6,15 @@ app_id, content_id, app_name = sys.argv[2:5]
 has_baikal = sys.argv[5] == "1"
 manifest_path = pathlib.Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else None
 
-default_assets = ["data-gib.txt", "bzImage", "initramfs.cpio.xz", "bootargs.txt", "vram.txt", "linux.elf", "ps4-mesa.tar.xz"]
+default_assets = [
+    "data-gib.txt",
+    "bzImage",
+    "initramfs.cpio.xz",
+    "bootargs.txt",
+    "vram.txt",
+    "linux.elf",
+    "ps4-mesa.tar.xz",
+]
 if has_baikal:
     default_assets.insert(2, "bzImage-baikal")
 
@@ -39,29 +47,43 @@ if prep_py.exists():
 rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
+
+    # Remove kexec/embed helper subprocess invocations for raw multiboot builds
     txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
     txt = re.sub(r"[^\n]*build-kexec\.py[^\n]*\n", "", txt)
+
+    # Guard optional build JSON files when building raw multiboot payloads
     txt = txt.replace(
         "json.loads((b/'kexec-build.json').read_text())",
         "json.loads((b/'kexec-build.json').read_text()) if (b/'kexec-build.json').exists() else {}",
     )
+    txt = txt.replace(
+        "json.loads((b/'payload-build.json').read_text())",
+        "json.loads((b/'payload-build.json').read_text()) if (b/'payload-build.json').exists() else {}",
+    )
 
-    # Remove the full ('KERNEL_BAIKAL','bzImage-baikal') tuple entry first so list unpacking stays valid
-    txt = re.sub(
-        r",\s*\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)",
-        "",
-        txt,
-    )
-    txt = re.sub(
-        r"\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)\s*,?",
-        "",
-        txt,
-    )
-    txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
-    txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
+    # Remove Baikal kernel entries when no dedicated Baikal kernel is staged
+    if not has_baikal:
+        txt = re.sub(
+            r",\s*\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)",
+            "",
+            txt,
+        )
+        txt = re.sub(
+            r"\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)\s*,?",
+            "",
+            txt,
+        )
+        txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
+        txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
+
+    # Neutralize stale kexec/slide symbol checks before symbol renaming
+    txt = re.sub(r"^([ \t]*assert\s+[^\n]*(?:kexec_1352_image|installer_slides)[^\n]*)$", r"\1  # raw multiboot check", txt, flags=re.M)
 
     # Bypass data/edition/asset/manifest assertions for custom Linux builds
     txt = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass # bypassed check", txt)
+
+    # Align expected asset set, metadata, and output PKG name
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
     txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
@@ -72,6 +94,7 @@ if rel_py.exists():
     txt = txt.replace("ATV_", "LINUX_")
     txt = txt.replace("atv_send_payload", "linux_send_payload")
     txt = txt.replace("name='Android-TV-for-PS4.pkg'", "name='Linux-PS4.pkg'")
+
     rel_py.write_text(txt, encoding="utf-8")
 
 if not has_baikal:
