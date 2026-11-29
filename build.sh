@@ -16,13 +16,14 @@ ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
 KEXEC_OUT_DIR="${WORK_DIR}/kexec-all-fw"
 ASSETS_DIR="${WORK_DIR}/multiboot-assets"
 PKG_OUT_DIR="${WORK_DIR}/pkg-out"
+SRC_EXPORT_DIR="${PKG_OUT_DIR}/src-candidates"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
 TMP_SCRIPTS="/tmp/wf_scripts"
 MULTIBOOT_DIR="/data/linux"
 MB_BOOT_PARENT="/data/linux"
 MB_HOME_DIR="/user/home"
 
-mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
+mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${SRC_EXPORT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
 
 # --- 1. Parse config (linux.ini or *.inf) ---
 CFG_FILE=""
@@ -858,6 +859,18 @@ cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
 #define ATV_INITRD_CRC32 0U
 EOF
 
+# Export src/ candidates alongside the release output before build-release.py runs
+rm -rf "${SRC_EXPORT_DIR}"
+mkdir -p "${SRC_EXPORT_DIR}"
+cp -f "${ATV_REL}/bundled-apps.h" "${SRC_EXPORT_DIR}/bundled-apps.h"
+cp -f "${WORK_DIR}/package/boot-inputs.h" "${SRC_EXPORT_DIR}/boot-inputs.h"
+[ -f "${ATV_REL}/build-payload.py" ] && cp -f "${ATV_REL}/build-payload.py" "${SRC_EXPORT_DIR}/build-payload.py"
+[ -f "${ATV_REL}/source/boot-payload.c" ] && cp -f "${ATV_REL}/source/boot-payload.c" "${SRC_EXPORT_DIR}/boot-payload.c"
+cp -f "${ATV_REL}/image-metadata.h" "${SRC_EXPORT_DIR}/image-metadata.h"
+cp -f "${ATV_REL}/bundled-apps.json" "${SRC_EXPORT_DIR}/bundled-apps.json"
+cp -f "${ATV_REL}/bundled-apps-image.json" "${SRC_EXPORT_DIR}/bundled-apps-image.json"
+cp -f "${ATV_REL}/runtime-inputs.json" "${SRC_EXPORT_DIR}/runtime-inputs.json"
+
 python3 "${ATV_REL}/build-release.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
   --template "${WORK_DIR}/prepared/template" \
@@ -873,7 +886,7 @@ rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
 BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
 if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
   cp -f "${BUILT_PKG}" "${PKG_OUT_DIR}/Linux-PS4.pkg"
-  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg"
+  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg" "${SRC_EXPORT_DIR}"
 else
   echo "Warning: No .pkg file was produced."
 fi
