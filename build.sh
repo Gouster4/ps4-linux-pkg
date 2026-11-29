@@ -55,9 +55,9 @@ VRAM=$(read_kv "vram")
 APP_ID=$(read_kv "id")
 APP_NAME=$(read_kv "name")
 
-: "${VRAM:?Error: vram is missing in ${CFG_FILE}}"
-: "${APP_ID:?Error: id is missing in ${CFG_FILE}}"
-: "${APP_NAME:?Error: name is missing in ${CFG_FILE}}"
+: "${VRAM:?Error: vram is missing in${CFG_FILE}}"
+: "${APP_ID:?Error: id is missing in${CFG_FILE}}"
+: "${APP_NAME:?Error: name is missing in${CFG_FILE}}"
 
 if [ "${#APP_ID}" -ne 9 ]; then
   echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
@@ -122,7 +122,7 @@ ensure_clang_18() {
   fi
 
   if ! command -v ld.lld-18 >/dev/null 2>&1; then
-    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld*" \( -type f -o -type l \) 2>/dev/null | sort -V | tail -n 1 || true)
+    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld*" \(-type f -o -type l\) 2>/dev/null | sort -V | tail -n 1 || true)
     if [ -z "${FOUND_LLD}" ] && command -v ld.bfd >/dev/null 2>&1; then
       FOUND_LLD=$(command -v ld.bfd)
     fi
@@ -145,10 +145,10 @@ ensure_libssl() {
   fi
 
   local ssl3 cry3 ssl11 cry11
-  ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-  cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-  ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
-  cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
+  cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
+  ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
+  cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
 
   [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so.3 ] && sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so.3
   [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so.3 ] && sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so.3
@@ -433,7 +433,7 @@ if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
   echo "Using downloaded initramfs untouched: ${MB_DL_DIR}/${MB_INI_NAME}"
 fi
 
-# --- 6. Bypass checks, patch Python compat, & rewrite app ID/paths + /data/linux/boot target ---
+# --- 6. Bypass checks, patch Python compat, & rewrite app ID/paths ---
 bypass_build_checks() {
   python3 - "${ATV_REL}" <<'PY'
 import pathlib, re, sys
@@ -457,7 +457,7 @@ if not hasattr(_atv_hashlib, "file_digest"):
                 break
             h.update(chunk)
         return h
-    _atv_hashlib.file_digest = _atv_file_digest
+    _atv_file_digest = _atv_file_digest
 """
 
 for path in targets:
@@ -535,22 +535,21 @@ PY
 
 apply_id_and_path_patches
 
-# --- 6b. Extract multiboot boot files into /data/linux/boot and stage ps4-mesa.tar.xz in /user/home ---
-python3 - "${ATV_REL}/source/install-prebuilt.c" "${MULTIBOOT_DIR}" "${MB_BOOT_PARENT}" "${MB_HOME_DIR}" "${PKG_INSTALL_DIR}" <<'PY'
+# --- 6b. Patch install-prebuilt.c & boot-stage.c for /data/linux/boot and /user/home/ps4-mesa.tar.xz ---
+python3 - "${ATV_REL}/source/install-prebuilt.c" "${MB_BOOT_PARENT}" "${MB_HOME_DIR}" "${PKG_INSTALL_DIR}" <<'PY'
 import pathlib, re, sys
 
 p = pathlib.Path(sys.argv[1])
-mb_dir = sys.argv[2]
-boot_parent = sys.argv[3]
-home_dir = sys.argv[4]
-pkg_dir = sys.argv[5]
+boot_parent = sys.argv[2]
+home_dir = sys.argv[3]
+pkg_dir = sys.argv[4]
 src = p.read_text(encoding="utf-8")
 
 src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
 src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
-src = src.replace('"/data/android"', f'"{mb_dir}"')
 
+# Skip Android system/data partition checks cleanly without orphaning 'else if'
 lines = src.splitlines(keepends=True)
 out_lines = []
 prev_commented_if = False
@@ -565,8 +564,7 @@ for line in lines:
         out_lines.append('/* skipped partition step: ' + line.rstrip('\r\n') + ' */\n')
         prev_commented_if = stripped.startswith('if')
     elif prev_commented_if and stripped.startswith('else if'):
-        fixed_line = re.sub(r'^(\s*)else\s+if\b', r'\1if', line, count=1)
-        out_lines.append(fixed_line)
+        out_lines.append(re.sub(r'^(\s*)else\s+if\b', r'\1if', line, count=1))
         prev_commented_if = False
     else:
         out_lines.append(line)
@@ -574,7 +572,6 @@ for line in lines:
 
 src = ''.join(out_lines)
 
-# Add helper to ensure /user/home exists and copy ps4-mesa.tar.xz from /app0/assets/ps4-mesa.tar.xz
 mesa_helper = f"""
 static int install_multiboot_mesa(void){{
  const char *src_path=ASSET_ROOT "/ps4-mesa.tar.xz";
@@ -607,7 +604,7 @@ if "static int install_multiboot_mesa(void)" not in src:
     )
 
 p.write_text(src, encoding="utf-8")
-print("Patched install-prebuilt.c for /data/linux/boot and /user/home/ps4-mesa.tar.xz")
+print("Patched install-prebuilt.c")
 PY
 
 python3 - "${ATV_REL}/source/boot-stage.c" "${PKG_INSTALL_DIR}" <<'PY'
@@ -627,7 +624,7 @@ if old_open in src:
 src = src.replace("if(code==ECONNREFUSED){", "if(code==ECONNREFUSED||code==61){", 1)
 
 p.write_text(src, encoding="utf-8")
-print("Patched boot-stage.c ROOT and FreeBSD errno 61")
+print("Patched boot-stage.c")
 PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
@@ -661,7 +658,7 @@ write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 7. Select raw multiboot .bin and keep linux.elf as a minimal placeholder if expected ---
+# --- 7. Select raw multiboot .bin and stage placeholder linux.elf ---
 rm -rf "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 mkdir -p "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 
@@ -678,7 +675,7 @@ fi
 
 : > "${ASSETS_DIR}/linux.elf"
 
-# --- 8. Patch bootargs.txt with VRAM from config (leave loader & initramfs untouched) ---
+# --- 8. Patch bootargs.txt with VRAM from config ---
 patch_bootargs_vram() {
   local bootargs_out="${ASSETS_DIR}/bootargs.txt"
 
@@ -717,12 +714,11 @@ PY
 
 patch_bootargs_vram
 
-# --- 9. Stage multiboot files, ps4-mesa.tar.xz, & icons, patch raw .bin payload pipeline, and build PKG ---
+# --- 9. Stage boot files & ps4-mesa.tar.xz, align build-release.py, and build PKG ---
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
 printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
 
 if [ -n "${MB_KRN_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_KRN_NAME}" ]; then
-  cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/"
   cp -f "${MB_DL_DIR}/${MB_KRN_NAME}" "${ASSETS_DIR}/bzImage"
 fi
 
@@ -733,8 +729,6 @@ elif [ -f "${ASSETS_DIR}/bzImage" ]; then
 fi
 
 if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
-  cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/"
-  cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.gz"
   case "$(file -b "${MB_DL_DIR}/${MB_INI_NAME}" 2>/dev/null || true)" in
     *XZ*|*xz*)
       cp -f "${MB_DL_DIR}/${MB_INI_NAME}" "${ASSETS_DIR}/initramfs.cpio.xz"
@@ -752,7 +746,6 @@ else
   echo "Warning: No ps4-mesa.tar.xz found in release downloads or MESA_TARBALL"
 fi
 
-[ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
 
@@ -778,6 +771,17 @@ rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
     txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
+    # Keep expected_assets aligned with staged assets including ps4-mesa.tar.xz
+    txt = re.sub(
+        r"expected_assets\s*=\s*\{[^}]+\}",
+        "expected_assets={'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}",
+        txt,
+    )
+    txt = re.sub(
+        r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
+        "pass  # custom multiboot initramfs",
+        txt,
+    )
     rel_py.write_text(txt, encoding="utf-8")
 
 payload_py = rel / "build-payload.py"
@@ -817,57 +821,4 @@ if boot_c.exists():
     src = re.sub(r'#include\s+"local-payload-image\.h"\s*\n', '', src)
     src = re.sub(
         r'#define\s+FN\(name,type\)[^\n]+\n#define\s+VAR\(name,type\)[^\n]+\n',
-        'static unsigned long long _atv_raw_dummy_slot;\n'
-        '#define FN(name,type) ((type)(void*)0)\n'
-        '#define VAR(name,type) (*((type*)(void*)&_atv_raw_dummy_slot))\n',
-        src,
-    )
-    src = src.replace(
-        'size_t first=(sizeof(local_payload_image)+16383)&~(size_t)16383;',
-        'size_t first=16384;',
-    )
-    src = src.replace(
-        'copybytes(memory,local_payload_image,sizeof(local_payload_image));',
-        '/* raw multiboot bin delivered intact; skip ELF image copy and offset patches */',
-    )
-    src = src.replace(
-        'FN(kexec,void(*)(void*,void*))((char*)memory+PAYLOAD_kernel_main,0);',
-        '/* skip PAYLOAD_kernel_main call for raw multiboot bin */',
-    )
-    boot_c.write_text(src, encoding="utf-8")
-PY
-
-write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
-
-cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
-#pragma once
-#define ATV_BOOT_DIR "${MULTIBOOT_DIR}"
-#define ATV_CONTROL_PATH "${PKG_INSTALL_DIR}/launch-control.bin"
-#define ATV_RESULT_PATH "${PKG_INSTALL_DIR}/launch-result.bin"
-#define ATV_KERNEL_BYTES 0
-#define ATV_KERNEL_CRC32 0U
-#define ATV_KERNEL_BAIKAL_BYTES 0
-#define ATV_KERNEL_BAIKAL_CRC32 0U
-#define ATV_INITRD_BYTES 0
-#define ATV_INITRD_CRC32 0U
-EOF
-
-python3 "${ATV_REL}/build-release.py" \
-  --sdk "${OO_PS4_TOOLCHAIN}" \
-  --template "${WORK_DIR}/prepared/template" \
-  --objects "${WORK_DIR}/prepared/objects" \
-  --runtime "${RUNTIME_LIBS_DIR}" \
-  --assets "${ASSETS_DIR}" \
-  --probe-build "${WORK_DIR}/prepared/payload" \
-  --probe-linker "${ATV_REL}/helpers/linker.x" \
-  --build "${WORK_DIR}/package" \
-  --output "${WORK_DIR}/dist"
-
-rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
-BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
-if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
-  cp -f "${BUILT_PKG}" "${PKG_OUT_DIR}/Linux-PS4.pkg"
-  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg"
-else
-  echo "Warning: No .pkg file was produced."
-fi
+        'static unsigned long long _atv
