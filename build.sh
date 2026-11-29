@@ -8,6 +8,7 @@ SDK_URL="${SDK_URL:-}"
 GH_TOKEN="${GH_TOKEN:-}"
 LOADER="${LOADER:-}"
 LOADER_1402="${LOADER_1402:-}"
+MESA_TARBALL="${MESA_TARBALL:-}"
 PINNED_PAYLOAD_ELF="${PINNED_PAYLOAD_ELF:-}"
 
 MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
@@ -19,6 +20,7 @@ RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
 TMP_SCRIPTS="/tmp/wf_scripts"
 MULTIBOOT_DIR="/data/linux"
 MB_BOOT_PARENT="/data/linux"
+MB_HOME_DIR="/user/home"
 
 mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
 
@@ -63,7 +65,7 @@ if [ "${#APP_ID}" -ne 9 ]; then
 fi
 
 PKG_INSTALL_DIR="/user/app/${APP_ID}"
-echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_dir=${MULTIBOOT_DIR}, boot_parent=${MB_BOOT_PARENT}"
+echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_parent=${MB_BOOT_PARENT}, home_dir=${MB_HOME_DIR}"
 
 # --- 2. Clone source repos & pinned PS4 SDKs ---
 [ -d "${WORK_DIR}/android-tv-ps4/.git" ] || git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git "${WORK_DIR}/android-tv-ps4"
@@ -372,6 +374,7 @@ krn_u = krn_n = ""
 baikal_u = baikal_n = ""
 ini_u = ini_n = ""
 bargs_u = bargs_n = ""
+mesa_u = mesa_n = ""
 for r in rels:
     for a in (r.get("assets") or []):
         name = a.get("name", "")
@@ -383,6 +386,8 @@ for r in rels:
                 v1402_u, v1402_n = url, name
             elif (f"-{vram}mb" in name or "2048mb" in name or name.startswith("linux-")) and not base_u:
                 base_u, base_n = url, name
+        elif ("mesa" in name.lower()) and name.endswith(".tar.xz") and not mesa_u:
+            mesa_u, mesa_n = url, name
         elif ("baikal" in name.lower()) and not baikal_u:
             baikal_u, baikal_n = url, name
         elif ("bzImage" in name or "vmlinuz" in name) and not krn_u:
@@ -398,6 +403,7 @@ for k, v in [
     ("MB_BAIKAL_NAME", baikal_n), ("MB_BAIKAL_URL", baikal_u),
     ("MB_INI_NAME", ini_n), ("MB_INI_URL", ini_u),
     ("MB_BARGS_NAME", bargs_n), ("MB_BARGS_URL", bargs_u),
+    ("MB_MESA_NAME", mesa_n), ("MB_MESA_URL", mesa_u),
 ]:
     print(f"{k}={shlex.quote(v)}")
 PY
@@ -416,9 +422,11 @@ download_mb_asset "${MB_KRN_URL:-}" "${MB_KRN_NAME:-}"
 download_mb_asset "${MB_BAIKAL_URL:-}" "${MB_BAIKAL_NAME:-}"
 download_mb_asset "${MB_INI_URL:-}" "${MB_INI_NAME:-}"
 download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
+download_mb_asset "${MB_MESA_URL:-}" "${MB_MESA_NAME:-}"
 
 [ -z "${LOADER}" ] && [ -n "${MB_LDR_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_LDR_NAME}" ] && LOADER="${MB_DL_DIR}/${MB_LDR_NAME}"
 [ -z "${LOADER_1402}" ] && [ -n "${MB_1402_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_1402_NAME}" ] && LOADER_1402="${MB_DL_DIR}/${MB_1402_NAME}"
+[ -z "${MESA_TARBALL}" ] && [ -n "${MB_MESA_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_MESA_NAME}" ] && MESA_TARBALL="${MB_DL_DIR}/${MB_MESA_NAME}"
 
 # --- 5. Keep downloaded initramfs untouched ---
 if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
@@ -527,14 +535,15 @@ PY
 
 apply_id_and_path_patches
 
-# --- 6b. Extract multiboot boot files into /data/linux/boot and leave distros optional ---
-python3 - "${ATV_REL}/source/install-prebuilt.c" "${MULTIBOOT_DIR}" "${MB_BOOT_PARENT}" "${PKG_INSTALL_DIR}" <<'PY'
+# --- 6b. Extract multiboot boot files into /data/linux/boot and stage ps4-mesa.tar.xz in /user/home ---
+python3 - "${ATV_REL}/source/install-prebuilt.c" "${MULTIBOOT_DIR}" "${MB_BOOT_PARENT}" "${MB_HOME_DIR}" "${PKG_INSTALL_DIR}" <<'PY'
 import pathlib, re, sys
 
 p = pathlib.Path(sys.argv[1])
 mb_dir = sys.argv[2]
 boot_parent = sys.argv[3]
-pkg_dir = sys.argv[4]
+home_dir = sys.argv[4]
+pkg_dir = sys.argv[5]
 src = p.read_text(encoding="utf-8")
 
 src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
@@ -542,7 +551,6 @@ src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
 src = src.replace('"/data/android"', f'"{mb_dir}"')
 
-# Avoid orphaning 'else if' branches when skipping Android system/data partition checks
 lines = src.splitlines(keepends=True)
 out_lines = []
 prev_commented_if = False
@@ -564,8 +572,42 @@ for line in lines:
         out_lines.append(line)
         prev_commented_if = False
 
-p.write_text(''.join(out_lines), encoding="utf-8")
-print("Patched install-prebuilt.c to extract boot files into /data/linux/boot")
+src = ''.join(out_lines)
+
+# Add helper to ensure /user/home exists and copy ps4-mesa.tar.xz from /app0/assets/ps4-mesa.tar.xz
+mesa_helper = f"""
+static int install_multiboot_mesa(void){{
+ const char *src_path=ASSET_ROOT "/ps4-mesa.tar.xz";
+ const char *dst_dir="{home_dir}";
+ const char *dst_path="{home_dir}/ps4-mesa.tar.xz";
+ const char *stage_path="{home_dir}/ps4-mesa.tar.xz.part";
+ struct stat st;
+ if(mkdir(dst_dir,0755)&&errno!=EEXIST)return -1;
+ if(path_stat(src_path,&st))return 0;
+ int in_fd=open(src_path,O_RDONLY|O_NOFOLLOW);
+ if(in_fd<0)return -1;
+ int out_fd=open(stage_path,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0644);
+ if(out_fd<0){{int e=errno;close(in_fd);errno=e;return -1;}}
+ int rc=ps4_copy_image(in_fd,out_fd,(uint64_t)st.st_size,NULL),e=errno;
+ close(in_fd);
+ if(close(out_fd)&&rc==0){{rc=-1;e=errno;}}
+ if(rc){{unlink(stage_path);errno=e;return -1;}}
+ if(rename(stage_path,dst_path)){{e=errno;unlink(stage_path);errno=e;return -1;}}
+ return 0;
+}}
+"""
+
+if "static int install_multiboot_mesa(void)" not in src:
+    anchor = "static int installation_ready(void){"
+    if anchor in src:
+        src = src.replace(anchor, mesa_helper + "\n" + anchor, 1)
+    src = src.replace(
+        "if(install_boot()){boot_failure(",
+        "if(install_multiboot_mesa()){failure(\"Cannot install ps4-mesa.tar.xz to /user/home\");return;}\n  if(install_boot()){boot_failure(",
+    )
+
+p.write_text(src, encoding="utf-8")
+print("Patched install-prebuilt.c for /data/linux/boot and /user/home/ps4-mesa.tar.xz")
 PY
 
 python3 - "${ATV_REL}/source/boot-stage.c" "${PKG_INSTALL_DIR}" <<'PY'
@@ -675,7 +717,7 @@ PY
 
 patch_bootargs_vram
 
-# --- 9. Stage multiboot files & icons, patch raw .bin payload pipeline, and build PKG ---
+# --- 9. Stage multiboot files, ps4-mesa.tar.xz, & icons, patch raw .bin payload pipeline, and build PKG ---
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
 printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
 
@@ -701,6 +743,13 @@ if [ -n "${MB_INI_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_INI_NAME}" ]; then
       xz -9 -c "${MB_DL_DIR}/${MB_INI_NAME}" > "${ASSETS_DIR}/initramfs.cpio.xz"
       ;;
   esac
+fi
+
+if [ -n "${MESA_TARBALL}" ] && [ -f "${MESA_TARBALL}" ]; then
+  cp -f "${MESA_TARBALL}" "${ASSETS_DIR}/ps4-mesa.tar.xz"
+  echo "Staged ps4-mesa.tar.xz ($(wc -c < "${ASSETS_DIR}/ps4-mesa.tar.xz") bytes)"
+else
+  echo "Warning: No ps4-mesa.tar.xz found in release downloads or MESA_TARBALL"
 fi
 
 [ -n "${LOADER_1402}" ] && [ -f "${LOADER_1402}" ] && cp -f "${LOADER_1402}" "${ASSETS_DIR}/"
