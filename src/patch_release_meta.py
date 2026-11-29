@@ -27,7 +27,17 @@ if rel_py.exists():
         assets_tuple = "{'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
     else:
         assets_tuple = "{'data-gib.txt','bzImage','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
-        # Cleanly remove bzImage-baikal from literals without duplicating bzImage or altering unrelated commas
+        # Remove the full ('KERNEL_BAIKAL','bzImage-baikal') tuple entry first so list unpacking stays valid
+        txt = re.sub(
+            r",\s*\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)",
+            "",
+            txt,
+        )
+        txt = re.sub(
+            r"\(\s*['\"]KERNEL_BAIKAL['\"]\s*,\s*['\"]bzImage-baikal['\"]\s*\)\s*,?",
+            "",
+            txt,
+        )
         txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
         txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
 
