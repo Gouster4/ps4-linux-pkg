@@ -3,6 +3,47 @@ import pathlib, re, sys
 
 mode = sys.argv[1]
 
+
+def replace_atv_strings(text: str, app_id: str, app_name: str, content_id: str, pkg_dir: str, mb_dir: str) -> str:
+    # Paths and IDs
+    text = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, text)
+    text = text.replace("/user/app/ps4-android", pkg_dir)
+    text = text.replace("/data/android", mb_dir)
+    text = text.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
+    text = re.sub(r"\bATVX13001\b", app_id, text)
+    text = re.sub(r"\bLNUX00001\b", app_id, text)
+
+    # Disk layout & protocol markers
+    text = text.replace("PS4ANDROID13-SPARSE-V015", "PS4LINUX-SPARSE-V015")
+    text = text.replace("PS4ANDROID13-SPARSE-V014", "PS4LINUX-SPARSE-V014")
+    text = text.replace("atv-launch-control.bin", "launch-control.bin")
+    text = text.replace("atv-payload-result.bin", "launch-result.bin")
+    text = text.replace("[PS4ATV]", f"[{app_id}]")
+    text = text.replace("[LNUX00001]", f"[{app_id}]")
+
+    # Macros, symbols, and build/boot identifiers
+    text = text.replace("ATV_PAYLOAD_SHA256", "LINUX_PAYLOAD_SHA256")
+    text = text.replace("atv_bundled_payload", "linux_bundled_payload")
+    text = text.replace("ATV_CONTROL_PATH", "LINUX_CONTROL_PATH")
+    text = text.replace("ATV_RESULT_PATH", "LINUX_RESULT_PATH")
+    text = text.replace("ATV_BOOT_DIR", "LINUX_BOOT_DIR")
+    text = text.replace("ATV_ASSET_SET_ID", "LINUX_ASSET_SET_ID")
+    text = text.replace("ATV_ASSET_IDS", "LINUX_ASSET_IDS")
+    text = re.sub(r"\bATV_([A-Z0-9_]+)\b", r"LINUX_\1", text)
+    text = re.sub(r"\batv_send_payload\b", "linux_send_payload", text)
+    text = re.sub(r"\batv_launch_with_progress\b", "linux_launch_with_progress", text)
+    text = re.sub(r"\batv_([a-z0-9_]+)\b", r"linux_\1", text)
+
+    # Human-readable titles & slug names (longer phrases before shorter prefixes)
+    text = text.replace("Android TV for PS4", app_name)
+    text = text.replace("Android-TV-for-PS4", app_name.replace(" ", "-"))
+    text = text.replace("Android TV", app_name)
+    text = text.replace("androidtv-ps4", app_id.lower())
+    text = text.replace("android-tv", app_id.lower())
+    text = re.sub(r"\bAndroid\b", "Linux", text)
+    return text
+
+
 if mode == "bypass-checks":
     rel = pathlib.Path(sys.argv[2])
     targets = [
@@ -71,11 +112,13 @@ elif mode == "id-and-paths":
             patched_raw = raw
             for old_b, new_b in [
                 (b"ATVX13001", app_id.encode("ascii")),
+                (b"LNUX00001", app_id.encode("ascii")),
                 (b"PS4ANDROID13-SPARSE-V015", b"PS4LINUX-SPARSE-V015"),
                 (b"PS4ANDROID13-SPARSE-V014", b"PS4LINUX-SPARSE-V014"),
                 (b"atv-launch-control.bin", b"launch-control.bin"),
                 (b"atv-payload-result.bin", b"launch-result.bin"),
                 (b"[PS4ATV]", f"[{app_id}]".encode("ascii")),
+                (b"[LNUX00001]", f"[{app_id}]".encode("ascii")),
             ]:
                 if old_b in patched_raw:
                     patched_raw = patched_raw.replace(old_b, new_b)
@@ -85,28 +128,7 @@ elif mode == "id-and-paths":
                 txt = f.read_text(encoding="utf-8")
             except Exception:
                 continue
-            new_txt = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, txt)
-            new_txt = new_txt.replace("/user/app/ps4-android", pkg_dir)
-            new_txt = new_txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
-            new_txt = re.sub(r"\bATVX13001\b", app_id, new_txt)
-            new_txt = new_txt.replace("PS4ANDROID13-SPARSE-V015", "PS4LINUX-SPARSE-V015")
-            new_txt = new_txt.replace("PS4ANDROID13-SPARSE-V014", "PS4LINUX-SPARSE-V014")
-            new_txt = new_txt.replace("atv-launch-control.bin", "launch-control.bin")
-            new_txt = new_txt.replace("atv-payload-result.bin", "launch-result.bin")
-            new_txt = new_txt.replace("[PS4ATV]", f"[{app_id}]")
-            new_txt = new_txt.replace("ATV_PAYLOAD_SHA256", "LINUX_PAYLOAD_SHA256")
-            new_txt = new_txt.replace("atv_bundled_payload", "linux_bundled_payload")
-            new_txt = new_txt.replace("ATV_CONTROL_PATH", "LINUX_CONTROL_PATH")
-            new_txt = new_txt.replace("ATV_RESULT_PATH", "LINUX_RESULT_PATH")
-            new_txt = new_txt.replace("ATV_BOOT_DIR", "LINUX_BOOT_DIR")
-            new_txt = re.sub(r"\batv_send_payload\b", "linux_send_payload", new_txt)
-            new_txt = re.sub(r"\batv_launch_with_progress\b", "linux_launch_with_progress", new_txt)
-            # Replace longer phrase before shorter prefix
-            new_txt = new_txt.replace("Android TV for PS4", app_name)
-            new_txt = new_txt.replace("Android TV", app_name)
-            new_txt = new_txt.replace("androidtv-ps4", app_id.lower())
-            new_txt = new_txt.replace("android-tv", app_id.lower())
-            new_txt = new_txt.replace("/data/android", mb_dir)
+            new_txt = replace_atv_strings(txt, app_id, app_name, content_id, pkg_dir, mb_dir)
             if new_txt != txt:
                 f.write_text(new_txt, encoding="utf-8")
                 print("Updated path/ID in:", f)
@@ -114,13 +136,37 @@ elif mode == "id-and-paths":
 elif mode == "install-prebuilt":
     p = pathlib.Path(sys.argv[2])
     boot_parent, home_dir, pkg_dir = sys.argv[3:6]
+    app_id = sys.argv[6] if len(sys.argv) > 6 else "LNUX00001"
+    app_name = sys.argv[7] if len(sys.argv) > 7 else "Linux PS4"
+    content_id = sys.argv[8] if len(sys.argv) > 8 else f"IV0000-{app_id}_00-PS4LINUX000000"
+    mb_dir = sys.argv[9] if len(sys.argv) > 9 else "/data/linux"
+
     src = p.read_text(encoding="utf-8")
     src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
     src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
-    src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
-    src = src.replace("atv-launch-control.bin", "launch-control.bin")
-    src = src.replace("atv-payload-result.bin", "launch-result.bin")
-    src = src.replace("[PS4ATV]", "[LNUX00001]")
+    src = replace_atv_strings(src, app_id, app_name, content_id, pkg_dir, mb_dir)
+
+    # Bypass strict data/edition compatibility gating so existing/custom data is not blocked
+    src = re.sub(
+        r"static int compatible_installation\(void\)\s*\{.*?\n\}",
+        "static int compatible_installation(void){\n return 1;\n}",
+        src,
+        flags=re.DOTALL,
+    )
+    src = re.sub(
+        r"static int installation_ready\(void\)\s*\{.*?\n\}",
+        "static int installation_ready(void){\n struct stat st;\n return path_stat(READY,&st)==0 && S_ISREG(st.st_mode);\n}",
+        src,
+        flags=re.DOTALL,
+    )
+    src = src.replace(
+        'snprintf(expected,sizeof(expected),"PS4ANDROID13-SPARSE-V015\\nedition=%d\\n",EDITION_GIB);',
+        'snprintf(expected,sizeof(expected),"PS4LINUX-SPARSE-V015\\nedition=%d\\n",EDITION_GIB);',
+    )
+    src = src.replace(
+        'int length=snprintf(expected,sizeof(expected),"PS4ANDROID13-SPARSE-V015\\nedition=%d\\n",EDITION_GIB);',
+        'int length=snprintf(expected,sizeof(expected),"PS4LINUX-SPARSE-V015\\nedition=%d\\n",EDITION_GIB);',
+    )
 
     # Skip optional archives if their source fds were not opened (-1)
     src = src.replace(
@@ -137,13 +183,13 @@ elif mode == "install-prebuilt":
     for line in lines:
         stripped = line.lstrip()
         if (
-            re.search(r"\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata|PS4ANDROID13-SPARSE-V01[45])\b", line)
+            re.search(r"\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata|data-gib\.txt|PS4LINUX-SPARSE-V01[45]|PS4ANDROID13-SPARSE-V01[45])\b", line)
             and "{" not in line
             and "}" not in line
             and not stripped.startswith(("if", "else"))
             and stripped.endswith(";")
         ):
-            out_lines.append("/* skipped partition step: " + line.rstrip("\r\n") + " */\n")
+            out_lines.append("/* skipped partition/data step: " + line.rstrip("\r\n") + " */\n")
         else:
             out_lines.append(line)
     src = "".join(out_lines)
@@ -177,39 +223,38 @@ static int install_multiboot_mesa(void){{
         anchor = "static int installation_ready(void){"
         if anchor in src:
             src = src.replace(anchor, mesa_helper + "\n" + anchor, 1)
-            first_boot_call = 'if(install_boot()){boot_failure("Boot files need recovery'
-            replacement = (
+        first_boot_call = 'if(install_boot()){boot_failure("Boot files need recovery'
+        replacement = (
+            'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
+            + home_dir
+            + '");return;}\n '
+            + first_boot_call
+        )
+        if first_boot_call in src:
+            src = src.replace(first_boot_call, replacement, 1)
+        else:
+            src = src.replace(
+                "if(install_boot()){boot_failure(",
                 'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
                 + home_dir
-                + '");return;}\n '
-                + first_boot_call
+                + '");return;}\n if(install_boot()){boot_failure(',
+                1,
             )
-            if first_boot_call in src:
-                src = src.replace(first_boot_call, replacement, 1)
-            else:
-                src = src.replace(
-                    "if(install_boot()){boot_failure(",
-                    'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
-                    + home_dir
-                    + '");return;}\n if(install_boot()){boot_failure(',
-                    1,
-                )
     p.write_text(src, encoding="utf-8")
     print("Patched install-prebuilt.c")
 
 elif mode == "boot-stage":
     p = pathlib.Path(sys.argv[2])
     pkg_dir = sys.argv[3]
+    app_id = sys.argv[4] if len(sys.argv) > 4 else "LNUX00001"
+    app_name = sys.argv[5] if len(sys.argv) > 5 else "Linux PS4"
+    content_id = sys.argv[6] if len(sys.argv) > 6 else f"IV0000-{app_id}_00-PS4LINUX000000"
+    mb_dir = sys.argv[7] if len(sys.argv) > 7 else "/data/linux"
+
     src = p.read_text(encoding="utf-8")
     src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
-    src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
-    src = src.replace("atv-launch-control.bin", "launch-control.bin")
-    src = src.replace("atv-payload-result.bin", "launch-result.bin")
-    src = src.replace("[PS4ATV]", "[LNUX00001]")
-    src = src.replace("ATV_PAYLOAD_SHA256", "LINUX_PAYLOAD_SHA256")
-    src = src.replace("atv_bundled_payload", "linux_bundled_payload")
-    src = re.sub(r"\batv_send_payload\b", "linux_send_payload", src)
-    src = re.sub(r"\batv_launch_with_progress\b", "linux_launch_with_progress", src)
+    src = replace_atv_strings(src, app_id, app_name, content_id, pkg_dir, mb_dir)
+
     old_open = """ (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
     new_open = """ (void)mkdir(ROOT,0755);
  (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
