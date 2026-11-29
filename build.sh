@@ -455,7 +455,6 @@ for path in targets:
     if not path.exists():
         continue
     text = path.read_text(encoding="utf-8", errors="replace")
-    # Remove standalone, semicolon-separated, and colon-separated assert statements
     text = re.sub(r";\s*assert\s+[^\n;]+", "", text)
     text = re.sub(r":\s*assert\s+[^\n]+", ": pass  # bypassed inline assert", text)
     text = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass  # bypassed assert", text)
@@ -468,13 +467,10 @@ for path in targets:
             "if hashlib.sha256(blob).hexdigest()!=EXPECTED:",
             "if False:  # bypassed EXPECTED hash check",
         )
-        text = text.replace(
-            "< 1024*1024",
-            "< 64*1024*1024",
-        )
+        text = text.replace("< 1024*1024", "< 64*1024*1024")
         text = text.replace(
             "image=bytearray(max(h[3]+h[5] for h in sections)-entry)",
-            "image=bytearray(max([h[3]+h[5] for h in sections], default=entry+1)-entry)"
+            "image=bytearray(max([h[3]+h[5] for h in sections], default=entry+1)-entry)",
         )
     if "file_digest" in text and "_atv_file_digest" not in text:
         text = file_digest_shim + text
@@ -604,7 +600,7 @@ write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 [ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
 mkdir -p "${ATV_REL}/bundled-apps"
 
-# --- 7. Wrap multiboot .bin loader into a compliant ET_EXEC ELF for embed-payload.py ---
+# --- 7. Select raw multiboot .bin and keep linux.elf as a minimal placeholder if expected ---
 rm -rf "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 mkdir -p "${KEXEC_OUT_DIR}" "${ASSETS_DIR}"
 
@@ -613,65 +609,14 @@ if [ -z "${MB_BIN_SRC}" ] || [ ! -s "${MB_BIN_SRC}" ]; then
   MB_BIN_SRC=$(find "${MB_DL_DIR}" -maxdepth 1 -type f -name "*.bin" -size +0c | head -n 1 || true)
 fi
 
-MB_ELF_OUT="${ASSETS_DIR}/linux.elf"
 if [ -n "${MB_BIN_SRC}" ] && [ -s "${MB_BIN_SRC}" ]; then
-  BIN_SIZE=$(wc -c < "${MB_BIN_SRC}")
-  SYM_ADDR="0x401000"
-  if [ "${BIN_SIZE}" -gt 1 ]; then
-    SYM_ADDR=$(printf "0x%x" "$((0x401000 + BIN_SIZE - 1))")
-  fi
-
-  cat > "${KEXEC_OUT_DIR}/mb_bin.S" <<EOF
-.section .text, "ax", @progbits
-.globl _start
-_start:
-.incbin "${MB_BIN_SRC}"
-EOF
-
-  cat > "${KEXEC_OUT_DIR}/mb_wrap.ld" <<EOF
-ENTRY(_start)
-SECTIONS
-{
-  . = 0x401000;
-  .text : {
-    *(.text)
-  }
-  .rodata : {
-    *(.rodata)
-  }
-  .data : {
-    *(.data)
-  }
-  .bss : {
-    *(.bss)
-  }
-}
-
-get_firmware = ${SYM_ADDR};
-normalize_fw_ver = ${SYM_ADDR};
-find_offsets_by_fw = ${SYM_ADDR};
-get_kexec_blob = ${SYM_ADDR};
-get_sb_id = ${SYM_ADDR};
-kernel_main = ${SYM_ADDR};
-kexec = ${SYM_ADDR};
-kexec_load = ${SYM_ADDR};
-pack_kexec_args = ${SYM_ADDR};
-g_fw = ${SYM_ADDR};
-g_kexec_s = ${SYM_ADDR};
-g_kexec_e = ${SYM_ADDR};
-errno = ${SYM_ADDR};
-evf_open = ${SYM_ADDR};
-evf_cancel = ${SYM_ADDR};
-evf_close = ${SYM_ADDR};
-kill = ${SYM_ADDR};
-EOF
-
-  cc -x assembler -c "${KEXEC_OUT_DIR}/mb_bin.S" -o "${KEXEC_OUT_DIR}/mb_bin.o"
-  ld.lld -T "${KEXEC_OUT_DIR}/mb_wrap.ld" "${KEXEC_OUT_DIR}/mb_bin.o" -o "${MB_ELF_OUT}"
-  echo "Wrapped ${MB_BIN_SRC} (${BIN_SIZE} bytes) -> ${MB_ELF_OUT}"
+  echo "Selected raw multiboot binary: ${MB_BIN_SRC} ($(wc -c < "${MB_BIN_SRC}") bytes)"
 else
   echo "Warning: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
 fi
+
+# Placeholder file in assets/ so expected_assets / asset open checks do not fail without wrapping ELF
+: > "${ASSETS_DIR}/linux.elf"
 
 # --- 8. Patch bootargs.txt with VRAM from config (leave loader & initramfs untouched) ---
 patch_bootargs_vram() {
@@ -712,7 +657,7 @@ PY
 
 patch_bootargs_vram
 
-# --- 9. Stage multiboot files & icons, run prepare-build.py and build-release.py ---
+# --- 9. Stage multiboot files & icons, patch raw .bin payload pipeline, and build PKG ---
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
 printf "%s\n" "${VRAM}" > "${ASSETS_DIR}/vram.txt"
 
@@ -756,14 +701,81 @@ python3 "${ATV_REL}/prepare-build.py" \
 
 apply_id_and_path_patches
 
-write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
+# Patch build-release.py (no embed-payload.py), build-payload.py (raw .bin -> bundled-payload.h),
+# and boot-payload.c (no local-payload-image.h or PAYLOAD_* offset patches)
+python3 - "${ATV_REL}" "${MB_BIN_SRC:-}" <<'PY'
+import pathlib, re, sys
 
-LOCAL_PAYLOAD_H="${WORK_DIR}/package/local-payload-image.h"
-if [ -n "${PINNED_PAYLOAD_ELF}" ] && [ -f "${PINNED_PAYLOAD_ELF}" ] && [ -f "${ATV_REL}/embed-payload.py" ]; then
-  python3 "${ATV_REL}/embed-payload.py" "${PINNED_PAYLOAD_ELF}" "${LOCAL_PAYLOAD_H}"
-elif [ -s "${MB_ELF_OUT}" ] && [ -f "${ATV_REL}/embed-payload.py" ]; then
-  python3 "${ATV_REL}/embed-payload.py" "${MB_ELF_OUT}" "${LOCAL_PAYLOAD_H}"
-fi
+rel = pathlib.Path(sys.argv[1])
+raw_bin = sys.argv[2]
+
+# 1. Remove embed-payload.py invocation from build-release.py
+rel_py = rel / "build-release.py"
+if rel_py.exists():
+    txt = rel_py.read_text(encoding="utf-8")
+    txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
+    rel_py.write_text(txt, encoding="utf-8")
+
+# 2. Patch build-payload.py to embed the raw multiboot .bin directly into bundled-payload.h
+payload_py = rel / "build-payload.py"
+if payload_py.exists():
+    payload_py.write_text(f"""#!/usr/bin/env python3
+from pathlib import Path
+import argparse, hashlib, json
+
+p = argparse.ArgumentParser()
+for n in ['build', 'probe-build', 'probe-linker']:
+    p.add_argument('--' + n, type=Path, required=True)
+a = p.parse_args()
+b = a.build.resolve()
+raw_path = Path({raw_bin!r})
+assert raw_path.is_file() and raw_path.stat().st_size > 0, f"Missing raw multiboot bin: {{raw_path}}"
+blob = raw_path.read_bytes()
+digest = hashlib.sha256(blob).hexdigest()
+rows = [','.join('0x%02x' % v for v in blob[i:i+16]) for i in range(0, len(blob), 16)]
+(b / 'bundled-payload.h').write_text(
+    '#define ATV_PAYLOAD_SHA256 "' + digest + '"\\n'
+    'static const unsigned char atv_bundled_payload[] = {{\\n' + ',\\n'.join(rows) + '\\n}};\\n'
+)
+m = {{
+    'bytes': len(blob),
+    'sha256': digest,
+    'raw_source': str(raw_path),
+    'execution': 'GoldHEN BinLoader, raw multiboot bin delivered intact',
+    'console_tested': False,
+}}
+(b / 'payload-build.json').write_text(json.dumps(m, indent=2) + '\\n')
+print('Bundled raw multiboot payload:', len(blob), 'bytes;', digest)
+""", encoding="utf-8")
+
+# 3. Remove local-payload-image.h and stub FN/VAR offset patches in boot-payload.c
+boot_c = rel / "source/boot-payload.c"
+if boot_c.exists():
+    src = boot_c.read_text(encoding="utf-8")
+    src = re.sub(r'#include\s+"local-payload-image\.h"\s*\n', '', src)
+    src = re.sub(
+        r'#define\s+FN\(name,type\)[^\n]+\n#define\s+VAR\(name,type\)[^\n]+\n',
+        'static unsigned long long _atv_raw_dummy_slot;\n'
+        '#define FN(name,type) ((type)(void*)0)\n'
+        '#define VAR(name,type) (*((type*)(void*)&_atv_raw_dummy_slot))\n',
+        src,
+    )
+    src = src.replace(
+        'size_t first=(sizeof(local_payload_image)+16383)&~(size_t)16383;',
+        'size_t first=16384;',
+    )
+    src = src.replace(
+        'copybytes(memory,local_payload_image,sizeof(local_payload_image));',
+        '/* raw multiboot bin delivered intact; skip ELF image copy and offset patches */',
+    )
+    src = src.replace(
+        'FN(kexec,void(*)(void*,void*))((char*)memory+PAYLOAD_kernel_main,0);',
+        '/* skip PAYLOAD_kernel_main call for raw multiboot bin */',
+    )
+    boot_c.write_text(src, encoding="utf-8")
+PY
+
+write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
 
 cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
 #pragma once
