@@ -78,8 +78,11 @@ elif mode == "id-and-paths":
             new_txt = new_txt.replace("/user/app/ps4-android", pkg_dir)
             new_txt = new_txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
             new_txt = re.sub(r"\bATVX13001\b", app_id, new_txt)
+            # Replace longer phrase before shorter prefix
             new_txt = new_txt.replace("Android TV for PS4", app_name)
-            new_txt = new_txt.replace("Android TV", app_name).replace("android-tv", app_id.lower())
+            new_txt = new_txt.replace("Android TV", app_name)
+            new_txt = new_txt.replace("androidtv-ps4", app_id.lower())
+            new_txt = new_txt.replace("android-tv", app_id.lower())
             new_txt = new_txt.replace("/data/android", mb_dir)
             if new_txt != txt:
                 f.write_text(new_txt, encoding="utf-8")
@@ -92,6 +95,16 @@ elif mode == "install-prebuilt":
     src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
     src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
     src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
+
+    # Skip optional archives if their source fds were not opened (-1)
+    src = src.replace(
+        "if(path_stat(target,&st)==0){if(file_equal(files[8],target))return 0;errno=EIO;return -1;}",
+        "if(files[8]<0)return 0;\n if(path_stat(target,&st)==0){if(file_equal(files[8],target))return 0;errno=EIO;return -1;}",
+    )
+    src = src.replace(
+        "if(file_equal(files[10],target))return 0;",
+        "if(files[10]<0)return 0;\n if(file_equal(files[10],target))return 0;",
+    )
 
     lines = src.splitlines(keepends=True)
     out_lines = []
@@ -138,10 +151,24 @@ static int install_multiboot_mesa(void){{
         anchor = "static int installation_ready(void){"
         if anchor in src:
             src = src.replace(anchor, mesa_helper + "\n" + anchor, 1)
-        src = src.replace(
-            "if(install_boot()){boot_failure(",
-            'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to /user/home");return;}\n  if(install_boot()){boot_failure(',
+        # Insert before the first install_boot() call inside install_or_boot()
+        first_boot_call = 'if(install_boot()){boot_failure("Boot files need recovery'
+        replacement = (
+            'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
+            + home_dir
+            + '");return;}\n  '
+            + first_boot_call
         )
+        if first_boot_call in src:
+            src = src.replace(first_boot_call, replacement, 1)
+        else:
+            src = src.replace(
+                "if(install_boot()){boot_failure(",
+                'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
+                + home_dir
+                + '");return;}\n  if(install_boot()){boot_failure(',
+                1,
+            )
     p.write_text(src, encoding="utf-8")
     print("Patched install-prebuilt.c")
 
@@ -157,5 +184,25 @@ elif mode == "boot-stage":
     if old_open in src:
         src = src.replace(old_open, new_open, 1)
     src = src.replace("if(code==ECONNREFUSED){", "if(code==ECONNREFUSED||code==61){", 1)
+
+    # For direct raw ps4-multiboot .bin delivery, close UI and return 0 right after send succeeds
+    direct_send_block = """ size_t sent=0;int rc=atv_send_payload(atv_bundled_payload,sizeof(atv_bundled_payload),&sent),saved=errno;
+ char line[256];snprintf(line,sizeof(line),"Payload delivery result=%d bytes=%zu/%zu errno=%d.\\n",rc,sent,sizeof(atv_bundled_payload),rc?saved:0);marker(line);
+ if(rc)return fail(saved==ECONNREFUSED||saved==61?"Enable GoldHEN > Servers > BinLoader, then open again.":"Payload could not be sent",saved);
+ installer_ui_boot_status("Payload sent","Raw multiboot payload sent to BinLoader.");
+ (void)installer_ui_close();
+ close_channels();
+ return 0;"""
+
+    start_marker = " size_t sent=0;int rc=atv_send_payload("
+    end_marker = "  if(now-started>300000000ULL)"
+    s_idx = src.find(start_marker)
+    e_idx = src.find(end_marker)
+    if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
+        # Replace from payload send through end of polling loop, keeping closing brace of atv_launch_with_progress
+        tail_idx = src.find("sceKernelUsleep(50000);\n }\n}", s_idx)
+        if tail_idx != -1:
+            src = src[:s_idx] + direct_send_block + "\n" + src[tail_idx + len("sceKernelUsleep(50000);\n }\n"):]
+
     p.write_text(src, encoding="utf-8")
     print("Patched boot-stage.c")
