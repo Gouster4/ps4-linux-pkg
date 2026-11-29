@@ -77,9 +77,14 @@ if rel_py.exists():
         "json.loads((b/'payload-build.json').read_text()) if (b/'payload-build.json').exists() else {}",
     )
 
-    # Pass --assets to build-payload.py as separate list items (not inside str(root / ...))
-    if "'build-payload.py'" in txt and "'--assets'" not in txt:
-        txt = txt.replace("'build-payload.py'", "'build-payload.py','--assets',str(a.assets)", 1)
+    # Pass --assets to build-payload.py outside str(root / ...) so Path.__truediv__ isn't given a tuple
+    if "build-payload.py" in txt and "'--assets'" not in txt and '"--assets"' not in txt:
+        txt = re.sub(
+            r"""str\(\s*root\s*/\s*(['"])build-payload\.py\1\s*\)""",
+            r"str(root / 'build-payload.py'), '--assets', str(a.assets)",
+            txt,
+            count=1,
+        )
 
     # Remove Baikal kernel entries when no dedicated Baikal kernel is staged
     if not has_baikal:
