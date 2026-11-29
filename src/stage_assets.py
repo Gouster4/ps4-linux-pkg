@@ -15,13 +15,14 @@ if mode == "metadata-header":
 elif mode == "boot-inputs":
     path = pathlib.Path(sys.argv[2])
     mb_dir, pkg_dir = sys.argv[3], sys.argv[4]
-    txt = path.read_text(encoding="utf-8")
-    txt = (
-        txt.replace("@ATV_BOOT_DIR@", mb_dir)
-        .replace("@ATV_CONTROL_PATH@", f"{pkg_dir}/launch-control.bin")
-        .replace("@ATV_RESULT_PATH@", f"{pkg_dir}/launch-result.bin")
-    )
-    path.write_text(txt, encoding="utf-8")
+    if path.is_file():
+        txt = path.read_text(encoding="utf-8")
+        txt = (
+            txt.replace("@ATV_BOOT_DIR@", mb_dir)
+            .replace("@ATV_CONTROL_PATH@", f"{pkg_dir}/launch-control.bin")
+            .replace("@ATV_RESULT_PATH@", f"{pkg_dir}/launch-result.bin")
+        )
+        path.write_text(txt, encoding="utf-8")
 
 elif mode == "multiboot-assets":
     assets_dir = pathlib.Path(sys.argv[2])
@@ -31,8 +32,10 @@ elif mode == "multiboot-assets":
     baikal_krn_name = sys.argv[6]
     ini_name = sys.argv[7]
     mesa_tarball = sys.argv[8]
+    mb_bin_src = sys.argv[9] if len(sys.argv) > 9 else ""
 
     assets_dir.mkdir(parents=True, exist_ok=True)
+    # Keep linux.elf as a 0-byte asset entry; raw multiboot .bin is embedded directly.
     (assets_dir / "linux.elf").write_bytes(b"")
     (assets_dir / "data-gib.txt").write_text("32\n", encoding="utf-8")
     (assets_dir / "vram.txt").write_text(f"{vram}\n", encoding="utf-8")
@@ -74,5 +77,8 @@ elif mode == "multiboot-assets":
         print(f"Staged ps4-mesa.tar.xz ({mesa_out.stat().st_size} bytes)", file=sys.stderr)
     else:
         print("Warning: No ps4-mesa.tar.xz found in release downloads or MESA_TARBALL", file=sys.stderr)
+
+    if mb_bin_src and pathlib.Path(mb_bin_src).is_file():
+        print(f"Direct multiboot payload source verified: {mb_bin_src} ({pathlib.Path(mb_bin_src).stat().st_size} bytes)", file=sys.stderr)
 
     print(f"HAS_BAIKAL_KERNEL={has_baikal}")
