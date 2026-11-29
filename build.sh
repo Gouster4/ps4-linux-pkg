@@ -383,7 +383,8 @@ fi
 if [ -n "${MB_BIN_SRC}" ] && [ -s "${MB_BIN_SRC}" ]; then
   echo "Selected raw multiboot binary: ${MB_BIN_SRC} ($(wc -c < "${MB_BIN_SRC}") bytes)"
 else
-  echo "Warning: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
+  echo "Error: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
+  exit 1
 fi
 
 # --- 8. Patch bootargs.txt with VRAM from config ---
@@ -397,7 +398,8 @@ eval "$(python3 "${SRC_DIR}/stage_assets.py" multiboot-assets \
   "${MB_KRN_NAME:-}" \
   "${MB_BAIKAL_KRN_NAME:-}" \
   "${MB_INI_NAME:-}" \
-  "${MESA_TARBALL:-}")"
+  "${MESA_TARBALL:-}" \
+  "${MB_BIN_SRC}")"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
@@ -406,58 +408,11 @@ ensure_clang_18
 ensure_pil
 ensure_libssl
 
+copy_from_src "${SRC_DIR}/build-payload.py" "${ATV_REL}/build-payload.py" 1
+chmod +x "${ATV_REL}/build-payload.py"
+
 python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
 python3 "${SRC_DIR}/patch_release_meta.py" "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}"
-
-# --- 9a. Pre-build scan: list files & lines containing target Android/ATV/legacy strings ---
-echo "=== Pre-build string scan in ${ATV_REL} and ${WORK_DIR}/package ==="
-python3 - "${ATV_REL}" "${WORK_DIR}/package" <<'PY'
-import pathlib, re, sys
-
-patterns = [
-    r"ATVX13001",
-    r"atv-launch-control",
-    r"atv-payload-result",
-    r"ps4android",
-    r"ndk-translation",
-    r"mt7668",
-    r"Android",
-    r"ps4-android",
-    r"/data/android",
-]
-rx = re.compile("|".join(patterns), re.IGNORECASE)
-skip_dirs = {".git", "__pycache__"}
-
-roots = [pathlib.Path(p) for p in sys.argv[1:] if pathlib.Path(p).exists()]
-total_hits = 0
-
-for root in roots:
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if any(part in skip_dirs for part in path.parts):
-            continue
-        try:
-            data = path.read_bytes()
-        except OSError:
-            continue
-        if b"\x00" in data:
-            continue
-        text = data.decode("utf-8", errors="replace")
-        file_hits = []
-        for idx, line in enumerate(text.splitlines(), start=1):
-            if rx.search(line):
-                file_hits.append((idx, line.strip()))
-        if file_hits:
-            total_hits += len(file_hits)
-            print(f"[FILE] {path} ({len(file_hits)} match(es))")
-            for lineno, snippet in file_hits[:15]:
-                print(f"  L{lineno}: {snippet[:180]}")
-            if len(file_hits) > 15:
-                print(f"  ... ({len(file_hits) - 15} more line(s))")
-
-print(f"=== Pre-build scan complete: {total_hits} total line match(es) ===")
-PY
 
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
@@ -467,14 +422,7 @@ python3 "${ATV_REL}/prepare-build.py" \
 
 python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
 
-copy_from_src "${SRC_DIR}/build-payload.py" "${ATV_REL}/build-payload.py" 1
-chmod +x "${ATV_REL}/build-payload.py"
-copy_from_src "${SRC_DIR}/boot-payload.c" "${ATV_REL}/source/boot-payload.c" 1
-
-copy_from_src "${SRC_DIR}/boot-inputs.h" "${WORK_DIR}/package/boot-inputs.h" 1
-python3 "${SRC_DIR}/stage_assets.py" boot-inputs "${WORK_DIR}/package/boot-inputs.h" "${MULTIBOOT_DIR}" "${PKG_INSTALL_DIR}"
-
-MB_BIN_SRC="${MB_BIN_SRC:-}" \
+MB_BIN_SRC="${MB_BIN_SRC}" \
 LD_LIBRARY_PATH="/usr/local/lib:${OO_PS4_TOOLCHAIN}/bin/linux:${LD_LIBRARY_PATH:-}" \
 python3 "${ATV_REL}/build-release.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
