@@ -2,6 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+SRC_DIR="${REPO_DIR}/src"
 WORK_DIR="${WORK_DIR:-${PWD}/work}"
 OO_PS4_TOOLCHAIN="${OO_PS4_TOOLCHAIN:-/opt/openorbis}"
 SDK_URL="${SDK_URL:-}"
@@ -16,14 +17,13 @@ ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
 KEXEC_OUT_DIR="${WORK_DIR}/kexec-all-fw"
 ASSETS_DIR="${WORK_DIR}/multiboot-assets"
 PKG_OUT_DIR="${WORK_DIR}/pkg-out"
-SRC_EXPORT_DIR="${PKG_OUT_DIR}/src-candidates"
 RUNTIME_LIBS_DIR="${WORK_DIR}/runtime-libs"
 TMP_SCRIPTS="/tmp/wf_scripts"
 MULTIBOOT_DIR="/data/linux"
 MB_BOOT_PARENT="/data/linux"
 MB_HOME_DIR="/user/home"
 
-mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${SRC_EXPORT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
+mkdir -p "${WORK_DIR}" "${MB_DL_DIR}" "${TMP_SCRIPTS}" "${PKG_OUT_DIR}" "${RUNTIME_LIBS_DIR}" "${WORK_DIR}/package"
 
 # --- 1. Parse config (linux.ini or *.inf) ---
 CFG_FILE=""
@@ -145,30 +145,38 @@ ensure_libssl() {
     done
   fi
 
-  local ssl3 cry3 ssl11 cry11
+  local ssl3 cry3 ssl11 cry11 target_ssl target_cry
   ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
   cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
   ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
   cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
 
-  [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so.3 ] && sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so.3
-  [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so.3 ] && sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so.3
-  [ -n "${ssl11}" ] && [ ! -e /usr/local/lib/libssl.so.1.1 ] && sudo ln -sf "$(readlink -f "${ssl11}")" /usr/local/lib/libssl.so.1.1
-  [ -n "${cry11}" ] && [ ! -e /usr/local/lib/libcrypto.so.1.1 ] && sudo ln -sf "$(readlink -f "${cry11}")" /usr/local/lib/libcrypto.so.1.1
+  [ -n "${ssl3}" ] && target_ssl="$(readlink -f "${ssl3}")" || target_ssl=""
+  [ -n "${ssl11}" ] && [ -z "${target_ssl}" ] && target_ssl="$(readlink -f "${ssl11}")"
+  [ -n "${cry3}" ] && target_cry="$(readlink -f "${cry3}")" || target_cry=""
+  [ -n "${cry11}" ] && [ -z "${target_cry}" ] && target_cry="$(readlink -f "${cry11}")"
 
-  if [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so ]; then
-    sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so
-  elif [ -n "${ssl11}" ] && [ ! -e /usr/local/lib/libssl.so ]; then
-    sudo ln -sf "$(readlink -f "${ssl11}")" /usr/local/lib/libssl.so
+  sudo mkdir -p /usr/local/lib "${OO_PS4_TOOLCHAIN}/bin/linux"
+  if [ -n "${target_ssl}" ] && [ -f "${target_ssl}" ]; then
+    sudo ln -sf "${target_ssl}" /usr/local/lib/libssl.so
+    sudo ln -sf "${target_ssl}" /usr/local/lib/libssl.so.3
+    sudo ln -sf "${target_ssl}" /usr/local/lib/libssl.so.1.1
+    sudo ln -sf "${target_ssl}" "${OO_PS4_TOOLCHAIN}/bin/linux/libssl.so"
+    sudo ln -sf "${target_ssl}" "${OO_PS4_TOOLCHAIN}/bin/linux/libssl.so.3"
+    sudo ln -sf "${target_ssl}" "${OO_PS4_TOOLCHAIN}/bin/linux/libssl.so.1.1"
+  fi
+  if [ -n "${target_cry}" ] && [ -f "${target_cry}" ]; then
+    sudo ln -sf "${target_cry}" /usr/local/lib/libcrypto.so
+    sudo ln -sf "${target_cry}" /usr/local/lib/libcrypto.so.3
+    sudo ln -sf "${target_cry}" /usr/local/lib/libcrypto.so.1.1
+    sudo ln -sf "${target_cry}" "${OO_PS4_TOOLCHAIN}/bin/linux/libcrypto.so"
+    sudo ln -sf "${target_cry}" "${OO_PS4_TOOLCHAIN}/bin/linux/libcrypto.so.3"
+    sudo ln -sf "${target_cry}" "${OO_PS4_TOOLCHAIN}/bin/linux/libcrypto.so.1.1"
   fi
 
-  if [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so ]; then
-    sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so
-  elif [ -n "${cry11}" ] && [ ! -e /usr/local/lib/libcrypto.so ]; then
-    sudo ln -sf "$(readlink -f "${cry11}")" /usr/local/lib/libcrypto.so
-  fi
-
+  printf '/usr/local/lib\n%s/bin/linux\n' "${OO_PS4_TOOLCHAIN}" | sudo tee /etc/ld.so.conf.d/oo-local-lib.conf >/dev/null
   sudo ldconfig 2>/dev/null || true
+  export LD_LIBRARY_PATH="/usr/local/lib:${OO_PS4_TOOLCHAIN}/bin/linux:${LD_LIBRARY_PATH:-}"
 }
 
 if command -v apt-get >/dev/null 2>&1; then
@@ -629,33 +637,25 @@ PY
 
 find "${WORK_DIR}" -type f \( -name "*.img" -o -name "*.apk" -o -name "*.sfs" -o -name "ndk-translation*" -o -name "bundled-apps*" \) -delete
 
-write_bundled_apps_h() {
-  local dst="$1"
-  cat > "$dst" <<'EOF'
-#pragma once
-#include <stdint.h>
-
-struct bundled_app {
-  const char *file;
-  const char *label;
-  uint64_t bytes;
-};
-
-#define BUNDLED_APP_COUNT 0
-#define BUNDLED_APP_BYTES 0ULL
-
-static const struct bundled_app bundled_apps[1] = {
-  { "", "", 0ULL }
-};
-EOF
+copy_from_src() {
+  local src_file="$1"
+  local dst_file="$2"
+  local required="${3:-1}"
+  if [ -f "${src_file}" ]; then
+    mkdir -p "$(dirname "${dst_file}")"
+    cp -f "${src_file}" "${dst_file}"
+  elif [ "${required}" -eq 1 ]; then
+    echo "Error: Required source file missing: ${src_file}"
+    exit 1
+  fi
 }
 
-[ -f "${ATV_REL}/image-metadata.h" ] || : > "${ATV_REL}/image-metadata.h"
-write_bundled_apps_h "${ATV_REL}/bundled-apps.h"
-write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
-[ -f "${ATV_REL}/bundled-apps.json" ] || printf '{"apps": []}\n' > "${ATV_REL}/bundled-apps.json"
-[ -f "${ATV_REL}/bundled-apps-image.json" ] || printf '{}\n' > "${ATV_REL}/bundled-apps-image.json"
-[ -f "${ATV_REL}/runtime-inputs.json" ] || printf '{}\n' > "${ATV_REL}/runtime-inputs.json"
+copy_from_src "${SRC_DIR}/image-metadata.h" "${ATV_REL}/image-metadata.h" 0
+copy_from_src "${SRC_DIR}/bundled-apps.h" "${ATV_REL}/bundled-apps.h" 1
+copy_from_src "${SRC_DIR}/bundled-apps.h" "${WORK_DIR}/package/bundled-apps.h" 1
+copy_from_src "${SRC_DIR}/bundled-apps.json" "${ATV_REL}/bundled-apps.json" 0
+copy_from_src "${SRC_DIR}/bundled-apps-image.json" "${ATV_REL}/bundled-apps-image.json" 0
+copy_from_src "${SRC_DIR}/runtime-inputs.json" "${ATV_REL}/runtime-inputs.json" 0
 mkdir -p "${ATV_REL}/bundled-apps"
 
 # --- 7. Select raw multiboot .bin and stage placeholder linux.elf ---
@@ -761,12 +761,10 @@ python3 "${ATV_REL}/prepare-build.py" \
 
 apply_id_and_path_patches
 
-python3 - "${ATV_REL}" "${MB_BIN_SRC:-}" <<'PY'
+python3 - "${ATV_REL}" <<'PY'
 import pathlib, re, sys
 
 rel = pathlib.Path(sys.argv[1])
-raw_bin = sys.argv[2]
-
 rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
@@ -782,95 +780,23 @@ if rel_py.exists():
         txt,
     )
     rel_py.write_text(txt, encoding="utf-8")
-
-payload_py = rel / "build-payload.py"
-if payload_py.exists():
-    payload_script = (
-        "#!/usr/bin/env python3\n"
-        "from pathlib import Path\n"
-        "import argparse, hashlib, json\n\n"
-        "p = argparse.ArgumentParser()\n"
-        "for n in ['build', 'probe-build', 'probe-linker']:\n"
-        "    p.add_argument('--' + n, type=Path, required=True)\n"
-        "a = p.parse_args()\n"
-        "b = a.build.resolve()\n"
-        f"raw_path = Path({raw_bin!r})\n"
-        "assert raw_path.is_file() and raw_path.stat().st_size > 0, f'Missing raw multiboot bin: {raw_path}'\n"
-        "blob = raw_path.read_bytes()\n"
-        "digest = hashlib.sha256(blob).hexdigest()\n"
-        "rows = [','.join('0x%02x' % v for v in blob[i:i+16]) for i in range(0, len(blob), 16)]\n"
-        "(b / 'bundled-payload.h').write_text(\n"
-        "    '#define ATV_PAYLOAD_SHA256 \"' + digest + '\"\\n'\n"
-        "    'static const unsigned char atv_bundled_payload[] = {\\n' + ',\\n'.join(rows) + '\\n};\\n'\n"
-        ")\n"
-        "m = {\n"
-        "    'bytes': len(blob),\n"
-        "    'sha256': digest,\n"
-        "    'raw_source': str(raw_path),\n"
-        "    'execution': 'GoldHEN BinLoader, raw multiboot bin delivered intact',\n"
-        "    'console_tested': False,\n"
-        "}\n"
-        "(b / 'payload-build.json').write_text(json.dumps(m, indent=2) + '\\n')\n"
-        "print('Bundled raw multiboot payload:', len(blob), 'bytes;', digest)\n"
-    )
-    payload_py.write_text(payload_script, encoding="utf-8")
-
-boot_c = rel / "source/boot-payload.c"
-if boot_c.exists():
-    src = boot_c.read_text(encoding="utf-8")
-    src = re.sub(r'#include\s+"local-payload-image\.h"\s*\n', '', src)
-    dummy_macros = (
-        "static unsigned long long _atv_raw_dummy_slot;\n"
-        "#define FN(name,type) ((type)(void*)0)\n"
-        "#define VAR(name,type) (*((type*)(void*)&_atv_raw_dummy_slot))\n"
-    )
-    src = re.sub(
-        r'#define\s+FN\(name,type\)[^\n]+\n#define\s+VAR\(name,type\)[^\n]+\n',
-        dummy_macros,
-        src,
-    )
-    src = src.replace(
-        'size_t first=(sizeof(local_payload_image)+16383)&~(size_t)16383;',
-        'size_t first=16384;',
-    )
-    src = src.replace(
-        'copybytes(memory,local_payload_image,sizeof(local_payload_image));',
-        '/* raw multiboot bin delivered intact; skip ELF image copy and offset patches */',
-    )
-    src = src.replace(
-        'FN(kexec,void(*)(void*,void*))((char*)memory+PAYLOAD_kernel_main,0);',
-        '/* skip PAYLOAD_kernel_main call for raw multiboot bin */',
-    )
-    boot_c.write_text(src, encoding="utf-8")
 PY
 
-write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
+copy_from_src "${SRC_DIR}/build-payload.py" "${ATV_REL}/build-payload.py" 1
+chmod +x "${ATV_REL}/build-payload.py"
+copy_from_src "${SRC_DIR}/boot-payload.c" "${ATV_REL}/source/boot-payload.c" 1
 
-cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
-#pragma once
-#define ATV_BOOT_DIR "${MULTIBOOT_DIR}"
-#define ATV_CONTROL_PATH "${PKG_INSTALL_DIR}/launch-control.bin"
-#define ATV_RESULT_PATH "${PKG_INSTALL_DIR}/launch-result.bin"
-#define ATV_KERNEL_BYTES 0
-#define ATV_KERNEL_CRC32 0U
-#define ATV_KERNEL_BAIKAL_BYTES 0
-#define ATV_KERNEL_BAIKAL_CRC32 0U
-#define ATV_INITRD_BYTES 0
-#define ATV_INITRD_CRC32 0U
-EOF
+copy_from_src "${SRC_DIR}/boot-inputs.h" "${WORK_DIR}/package/boot-inputs.h" 1
+python3 - "${WORK_DIR}/package/boot-inputs.h" "${MULTIBOOT_DIR}" "${PKG_INSTALL_DIR}" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+mb_dir, pkg_dir = sys.argv[2], sys.argv[3]
+txt = p.read_text(encoding="utf-8")
+txt = txt.replace("@ATV_BOOT_DIR@", mb_dir).replace("@ATV_CONTROL_PATH@", f"{pkg_dir}/launch-control.bin").replace("@ATV_RESULT_PATH@", f"{pkg_dir}/launch-result.bin")
+p.write_text(txt, encoding="utf-8")
+PY
 
-# Export src/ candidates alongside the release output before build-release.py runs
-rm -rf "${SRC_EXPORT_DIR}"
-mkdir -p "${SRC_EXPORT_DIR}"
-cp -f "${ATV_REL}/bundled-apps.h" "${SRC_EXPORT_DIR}/bundled-apps.h"
-cp -f "${WORK_DIR}/package/boot-inputs.h" "${SRC_EXPORT_DIR}/boot-inputs.h"
-[ -f "${ATV_REL}/build-payload.py" ] && cp -f "${ATV_REL}/build-payload.py" "${SRC_EXPORT_DIR}/build-payload.py"
-[ -f "${ATV_REL}/source/boot-payload.c" ] && cp -f "${ATV_REL}/source/boot-payload.c" "${SRC_EXPORT_DIR}/boot-payload.c"
-cp -f "${ATV_REL}/image-metadata.h" "${SRC_EXPORT_DIR}/image-metadata.h"
-cp -f "${ATV_REL}/bundled-apps.json" "${SRC_EXPORT_DIR}/bundled-apps.json"
-cp -f "${ATV_REL}/bundled-apps-image.json" "${SRC_EXPORT_DIR}/bundled-apps-image.json"
-cp -f "${ATV_REL}/runtime-inputs.json" "${SRC_EXPORT_DIR}/runtime-inputs.json"
-
+LD_LIBRARY_PATH="/usr/local/lib:${OO_PS4_TOOLCHAIN}/bin/linux:${LD_LIBRARY_PATH:-}" \
 python3 "${ATV_REL}/build-release.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
   --template "${WORK_DIR}/prepared/template" \
@@ -880,13 +806,14 @@ python3 "${ATV_REL}/build-release.py" \
   --probe-build "${WORK_DIR}/prepared/payload" \
   --probe-linker "${ATV_REL}/helpers/linker.x" \
   --build "${WORK_DIR}/package" \
-  --output "${WORK_DIR}/dist"
+  --output "${WORK_DIR}/dist" \
+  --raw-bin "${MB_BIN_SRC:-}"
 
 rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
 BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
 if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
   cp -f "${BUILT_PKG}" "${PKG_OUT_DIR}/Linux-PS4.pkg"
-  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg" "${SRC_EXPORT_DIR}"
+  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg"
 else
   echo "Warning: No .pkg file was produced."
 fi
