@@ -9,7 +9,7 @@ manifest_path = pathlib.Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] e
 default_assets = [
     "data-gib.txt",
     "bzImage",
-    "initramfs.cpio.xz",
+    "initramfs.cpio.gz",
     "bootargs.txt",
     "vram.txt",
     "linux.elf",
@@ -101,6 +101,7 @@ if rel_py.exists():
 
     # Align expected asset set, metadata, and output PKG name
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
+    txt = txt.replace("initramfs.cpio.xz", "initramfs.cpio.gz")
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
     txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
     txt = txt.replace("Android TV for PS4", app_name)
@@ -113,9 +114,13 @@ if rel_py.exists():
 
     rel_py.write_text(txt, encoding="utf-8")
 
-if not has_baikal:
-    for code_file in rel.rglob("*"):
-        if code_file.is_file() and code_file.suffix in {".c", ".h", ".py", ".sh"} and code_file.name != "build-release.py":
-            ctext = code_file.read_text(encoding="utf-8", errors="ignore")
-            if "bzImage-baikal" in ctext:
-                code_file.write_text(ctext.replace("bzImage-baikal", "bzImage"), encoding="utf-8")
+for code_file in rel.rglob("*"):
+    if code_file.is_file() and code_file.suffix in {".c", ".h", ".py", ".sh"} and code_file.name != "build-release.py":
+        ctext = code_file.read_text(encoding="utf-8", errors="ignore")
+        updated = ctext
+        if not has_baikal and "bzImage-baikal" in updated:
+            updated = updated.replace("bzImage-baikal", "bzImage")
+        if "initramfs.cpio.xz" in updated:
+            updated = updated.replace("initramfs.cpio.xz", "initramfs.cpio.gz")
+        if updated != ctext:
+            code_file.write_text(updated, encoding="utf-8")
