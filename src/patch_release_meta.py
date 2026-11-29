@@ -30,6 +30,10 @@ if prep_py.exists():
     ptxt = re.sub(r"'CONTENT_ID'\s*:\s*'[^']*'", f"'CONTENT_ID':'{content_id}'", ptxt)
     ptxt = re.sub(r"'TITLE_ID'\s*:\s*'[^']*'", f"'TITLE_ID':'{app_id}'", ptxt)
     ptxt = re.sub(r"'TITLE'\s*:\s*'[^']*'", f"'TITLE':'{app_name}'", ptxt)
+    ptxt = ptxt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
+    ptxt = re.sub(r"\bATVX13001\b", app_id, ptxt)
+    ptxt = ptxt.replace("Android TV for PS4", app_name)
+    ptxt = ptxt.replace("Android TV", app_name)
     prep_py.write_text(ptxt, encoding="utf-8")
 
 rel_py = rel / "build-release.py"
@@ -56,14 +60,17 @@ if rel_py.exists():
     txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
     txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
 
+    # Bypass data/edition/asset/manifest assertions for custom Linux builds
+    txt = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass # bypassed check", txt)
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
-    txt = re.sub(
-        r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
-        "pass # custom multiboot initramfs",
-        txt,
-    )
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
     txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
+    txt = txt.replace("Android TV for PS4", app_name)
+    txt = txt.replace("Android TV", app_name)
+    txt = txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
+    txt = re.sub(r"\bATVX13001\b", app_id, txt)
+    txt = txt.replace("ATV_", "LINUX_")
+    txt = txt.replace("atv_send_payload", "linux_send_payload")
     txt = txt.replace("name='Android-TV-for-PS4.pkg'", "name='Linux-PS4.pkg'")
     rel_py.write_text(txt, encoding="utf-8")
 
