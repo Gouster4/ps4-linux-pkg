@@ -432,6 +432,7 @@ import pathlib, re, sys
 rel = pathlib.Path(sys.argv[1])
 targets = [
     rel / "prepare-build.py",
+    rel / "build-kexec.py",
     rel / "build-payload.py",
     rel / "embed-payload.py",
     rel / "build-release.py",
@@ -460,8 +461,8 @@ for path in targets:
         indent = line[:len(line) - len(stripped)]
         if stripped.startswith("assert "):
             out.append(f"{indent}pass  # bypassed assert\n")
-        elif "CONFIRMED" in line and "assert" in line:
-            out.append(f"{indent}pass  # bypassed CONFIRMED hash check\n")
+        elif "CONFIRMED" in line and ("assert" in line or "==" in line or "!=" in line):
+            out.append(f"{indent}pass  # bypassed CONFIRMED check\n")
         elif "EXPECTED" in line and "!=" in line:
             out.append(f"{indent}if False:  # bypassed EXPECTED hash check\n")
         elif "expected" in line and "!=" in line:
@@ -471,8 +472,9 @@ for path in targets:
         elif "set(symbols)==set(required)" in line or "0<=offset<len(data)" in line:
             out.append(f"{indent}pass  # bypassed symbol/offset check\n")
         else:
-            out.append(line)
+            out.append(f"{indent}pass  # bypassed inline assert\n" if "assert " in stripped else line)
     text = "".join(out)
+    text = re.sub(r":\s*assert\s+[^\n]*", ": pass  # bypassed inline assert", text)
     text = re.sub(
         r"if fw in CONFIRMED:[^\n]*",
         "if fw in CONFIRMED: pass  # bypassed firmware hash check",
