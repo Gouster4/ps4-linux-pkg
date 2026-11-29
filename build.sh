@@ -55,9 +55,9 @@ VRAM=$(read_kv "vram")
 APP_ID=$(read_kv "id")
 APP_NAME=$(read_kv "name")
 
-: "${VRAM:?Error: vram is missing in${CFG_FILE}}"
-: "${APP_ID:?Error: id is missing in${CFG_FILE}}"
-: "${APP_NAME:?Error: name is missing in${CFG_FILE}}"
+: "${VRAM:?Error: vram is missing in ${CFG_FILE}}"
+: "${APP_ID:?Error: id is missing in ${CFG_FILE}}"
+: "${APP_NAME:?Error: name is missing in ${CFG_FILE}}"
 
 if [ "${#APP_ID}" -ne 9 ]; then
   echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
@@ -122,7 +122,7 @@ ensure_clang_18() {
   fi
 
   if ! command -v ld.lld-18 >/dev/null 2>&1; then
-    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld*" \(-type f -o -type l\) 2>/dev/null | sort -V | tail -n 1 || true)
+    FOUND_LLD=$(command -v ld.lld || find /usr/bin -name "ld.lld*" \( -type f -o -type l \) 2>/dev/null | sort -V | tail -n 1 || true)
     if [ -z "${FOUND_LLD}" ] && command -v ld.bfd >/dev/null 2>&1; then
       FOUND_LLD=$(command -v ld.bfd)
     fi
@@ -145,10 +145,10 @@ ensure_libssl() {
   fi
 
   local ssl3 cry3 ssl11 cry11
-  ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
-  cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
-  ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
-  cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \(-type f -o -type l\) 2>/dev/null | head -n 1 || true)
+  ssl3=$(find /lib /usr/lib -name "libssl.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  cry3=$(find /lib /usr/lib -name "libcrypto.so.3*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  ssl11=$(find /lib /usr/lib -name "libssl.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
+  cry11=$(find /lib /usr/lib -name "libcrypto.so.1.1*" \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)
 
   [ -n "${ssl3}" ] && [ ! -e /usr/local/lib/libssl.so.3 ] && sudo ln -sf "$(readlink -f "${ssl3}")" /usr/local/lib/libssl.so.3
   [ -n "${cry3}" ] && [ ! -e /usr/local/lib/libcrypto.so.3 ] && sudo ln -sf "$(readlink -f "${cry3}")" /usr/local/lib/libcrypto.so.3
@@ -549,7 +549,6 @@ src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
 src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
 
-# Skip Android system/data partition checks cleanly without orphaning 'else if'
 lines = src.splitlines(keepends=True)
 out_lines = []
 prev_commented_if = False
@@ -771,7 +770,6 @@ rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
     txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
-    # Keep expected_assets aligned with staged assets including ps4-mesa.tar.xz
     txt = re.sub(
         r"expected_assets\s*=\s*\{[^}]+\}",
         "expected_assets={'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}",
@@ -786,39 +784,96 @@ if rel_py.exists():
 
 payload_py = rel / "build-payload.py"
 if payload_py.exists():
-    payload_py.write_text(f"""#!/usr/bin/env python3
-from pathlib import Path
-import argparse, hashlib, json
-
-p = argparse.ArgumentParser()
-for n in ['build', 'probe-build', 'probe-linker']:
-    p.add_argument('--' + n, type=Path, required=True)
-a = p.parse_args()
-b = a.build.resolve()
-raw_path = Path({raw_bin!r})
-assert raw_path.is_file() and raw_path.stat().st_size > 0, f"Missing raw multiboot bin: {{raw_path}}"
-blob = raw_path.read_bytes()
-digest = hashlib.sha256(blob).hexdigest()
-rows = [','.join('0x%02x' % v for v in blob[i:i+16]) for i in range(0, len(blob), 16)]
-(b / 'bundled-payload.h').write_text(
-    '#define ATV_PAYLOAD_SHA256 "' + digest + '"\\n'
-    'static const unsigned char atv_bundled_payload[] = {{\\n' + ',\\n'.join(rows) + '\\n}};\\n'
-)
-m = {{
-    'bytes': len(blob),
-    'sha256': digest,
-    'raw_source': str(raw_path),
-    'execution': 'GoldHEN BinLoader, raw multiboot bin delivered intact',
-    'console_tested': False,
-}}
-(b / 'payload-build.json').write_text(json.dumps(m, indent=2) + '\\n')
-print('Bundled raw multiboot payload:', len(blob), 'bytes;', digest)
-""", encoding="utf-8")
+    payload_script = (
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        "import argparse, hashlib, json\n\n"
+        "p = argparse.ArgumentParser()\n"
+        "for n in ['build', 'probe-build', 'probe-linker']:\n"
+        "    p.add_argument('--' + n, type=Path, required=True)\n"
+        "a = p.parse_args()\n"
+        "b = a.build.resolve()\n"
+        f"raw_path = Path({raw_bin!r})\n"
+        "assert raw_path.is_file() and raw_path.stat().st_size > 0, f'Missing raw multiboot bin: {raw_path}'\n"
+        "blob = raw_path.read_bytes()\n"
+        "digest = hashlib.sha256(blob).hexdigest()\n"
+        "rows = [','.join('0x%02x' % v for v in blob[i:i+16]) for i in range(0, len(blob), 16)]\n"
+        "(b / 'bundled-payload.h').write_text(\n"
+        "    '#define ATV_PAYLOAD_SHA256 \"' + digest + '\"\\n'\n"
+        "    'static const unsigned char atv_bundled_payload[] = {\\n' + ',\\n'.join(rows) + '\\n};\\n'\n"
+        ")\n"
+        "m = {\n"
+        "    'bytes': len(blob),\n"
+        "    'sha256': digest,\n"
+        "    'raw_source': str(raw_path),\n"
+        "    'execution': 'GoldHEN BinLoader, raw multiboot bin delivered intact',\n"
+        "    'console_tested': False,\n"
+        "}\n"
+        "(b / 'payload-build.json').write_text(json.dumps(m, indent=2) + '\\n')\n"
+        "print('Bundled raw multiboot payload:', len(blob), 'bytes;', digest)\n"
+    )
+    payload_py.write_text(payload_script, encoding="utf-8")
 
 boot_c = rel / "source/boot-payload.c"
 if boot_c.exists():
     src = boot_c.read_text(encoding="utf-8")
     src = re.sub(r'#include\s+"local-payload-image\.h"\s*\n', '', src)
+    dummy_macros = (
+        "static unsigned long long _atv_raw_dummy_slot;\n"
+        "#define FN(name,type) ((type)(void*)0)\n"
+        "#define VAR(name,type) (*((type*)(void*)&_atv_raw_dummy_slot))\n"
+    )
     src = re.sub(
         r'#define\s+FN\(name,type\)[^\n]+\n#define\s+VAR\(name,type\)[^\n]+\n',
-        'static unsigned long long _atv
+        dummy_macros,
+        src,
+    )
+    src = src.replace(
+        'size_t first=(sizeof(local_payload_image)+16383)&~(size_t)16383;',
+        'size_t first=16384;',
+    )
+    src = src.replace(
+        'copybytes(memory,local_payload_image,sizeof(local_payload_image));',
+        '/* raw multiboot bin delivered intact; skip ELF image copy and offset patches */',
+    )
+    src = src.replace(
+        'FN(kexec,void(*)(void*,void*))((char*)memory+PAYLOAD_kernel_main,0);',
+        '/* skip PAYLOAD_kernel_main call for raw multiboot bin */',
+    )
+    boot_c.write_text(src, encoding="utf-8")
+PY
+
+write_bundled_apps_h "${WORK_DIR}/package/bundled-apps.h"
+
+cat > "${WORK_DIR}/package/boot-inputs.h" <<EOF
+#pragma once
+#define ATV_BOOT_DIR "${MULTIBOOT_DIR}"
+#define ATV_CONTROL_PATH "${PKG_INSTALL_DIR}/launch-control.bin"
+#define ATV_RESULT_PATH "${PKG_INSTALL_DIR}/launch-result.bin"
+#define ATV_KERNEL_BYTES 0
+#define ATV_KERNEL_CRC32 0U
+#define ATV_KERNEL_BAIKAL_BYTES 0
+#define ATV_KERNEL_BAIKAL_CRC32 0U
+#define ATV_INITRD_BYTES 0
+#define ATV_INITRD_CRC32 0U
+EOF
+
+python3 "${ATV_REL}/build-release.py" \
+  --sdk "${OO_PS4_TOOLCHAIN}" \
+  --template "${WORK_DIR}/prepared/template" \
+  --objects "${WORK_DIR}/prepared/objects" \
+  --runtime "${RUNTIME_LIBS_DIR}" \
+  --assets "${ASSETS_DIR}" \
+  --probe-build "${WORK_DIR}/prepared/payload" \
+  --probe-linker "${ATV_REL}/helpers/linker.x" \
+  --build "${WORK_DIR}/package" \
+  --output "${WORK_DIR}/dist"
+
+rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
+if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
+  cp -f "${BUILT_PKG}" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+  ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg"
+else
+  echo "Warning: No .pkg file was produced."
+fi
