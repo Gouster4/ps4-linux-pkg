@@ -796,6 +796,7 @@ txt = txt.replace("@ATV_BOOT_DIR@", mb_dir).replace("@ATV_CONTROL_PATH@", f"{pkg
 p.write_text(txt, encoding="utf-8")
 PY
 
+MB_BIN_SRC="${MB_BIN_SRC:-}" \
 LD_LIBRARY_PATH="/usr/local/lib:${OO_PS4_TOOLCHAIN}/bin/linux:${LD_LIBRARY_PATH:-}" \
 python3 "${ATV_REL}/build-release.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
@@ -806,8 +807,7 @@ python3 "${ATV_REL}/build-release.py" \
   --probe-build "${WORK_DIR}/prepared/payload" \
   --probe-linker "${ATV_REL}/helpers/linker.x" \
   --build "${WORK_DIR}/package" \
-  --output "${WORK_DIR}/dist" \
-  --raw-bin "${MB_BIN_SRC:-}"
+  --output "${WORK_DIR}/dist"
 
 rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
 BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
