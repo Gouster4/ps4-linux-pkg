@@ -457,7 +457,7 @@ if not hasattr(_atv_hashlib, "file_digest"):
                 break
             h.update(chunk)
         return h
-    _atv_file_digest = _atv_file_digest
+    _atv_hashlib.file_digest = _atv_file_digest
 """
 
 for path in targets:
