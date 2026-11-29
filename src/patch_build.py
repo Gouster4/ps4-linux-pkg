@@ -170,7 +170,7 @@ elif mode == "install-prebuilt":
         'int length=snprintf(expected,sizeof(expected),"PS4LINUX-SPARSE-V015\\nedition=%d\\n",EDITION_GIB);',
     )
 
-    # Skip optional archives if their source fds were not opened (-1)
+    # Skip optional/unbundled asset helpers when their source fds are -1
     src = src.replace(
         "if(path_stat(target,&st)==0){if(file_equal(files[8],target))return 0;errno=EIO;return -1;}",
         "if(files[8]<0)return 0;\n if(path_stat(target,&st)==0){if(file_equal(files[8],target))return 0;errno=EIO;return -1;}",
@@ -178,6 +178,38 @@ elif mode == "install-prebuilt":
     src = src.replace(
         "if(file_equal(files[10],target))return 0;",
         "if(files[10]<0)return 0;\n if(file_equal(files[10],target))return 0;",
+    )
+    src = src.replace(
+        "if(file_equal(files[7],target))return 0;",
+        "if(files[7]<0)return 0;\n if(file_equal(files[7],target))return 0;",
+    )
+    src = src.replace(
+        "if(file_equal(files[asset],target))continue;",
+        "if(files[asset]<0)continue;\n if(file_equal(files[asset],target))continue;",
+    )
+
+    # Only require boot/multiboot assets that are actually present in /app0/assets;
+    # optional/absent Android-only files (indices 5..10) can have fd == -1.
+    old_open_loop = """ const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
+ char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);if(files[i]<0){notice("Package content missing. Nothing installed.");goto end;}}"""
+    new_open_loop = """ const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
+ char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);
+ if(files[i]<0&&(i==0||i==1||i==2||i==3||i==4)){notice("Package content missing. Nothing installed.");goto end;}}"""
+    if old_open_loop in src:
+        src = src.replace(old_open_loop, new_open_loop, 1)
+
+    # Skip system.sfs size check and unbundled components in install_or_boot
+    src = src.replace(
+        'if(path_stat(ROOT "/system.sfs",&st)||!S_ISREG(st.st_mode)||(uint64_t)st.st_size!=SYSTEM_BYTES){',
+        'if(files[6]>=0&&(path_stat(ROOT "/system.sfs",&st)||!S_ISREG(st.st_mode)||(uint64_t)st.st_size!=SYSTEM_BYTES)){',
+    )
+    src = src.replace(
+        'if(component(6,"system.sfs",SYSTEM_BYTES,0)){failure("System image installation failed; partial preserved");return;}',
+        'if(files[6]>=0&&component(6,"system.sfs",SYSTEM_BYTES,0)){failure("System image installation failed; partial preserved");return;}',
+    )
+    src = src.replace(
+        'if(install_bundled_apps()){failure("Cannot install bundled apps; Android data preserved");return;}',
+        'if(BUNDLED_APP_COUNT>0&&install_bundled_apps()){failure("Cannot install bundled apps; Android data preserved");return;}',
     )
 
     lines = src.splitlines(keepends=True)
