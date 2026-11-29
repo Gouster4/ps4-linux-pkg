@@ -84,8 +84,8 @@ if not hasattr(_linux_hashlib, "file_digest"):
             if "'-std=gnu11'" not in text:
                 text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
             text = text.replace("< 1024*1024", "< 64*1024*1024")
-        if "file_digest" in text and "_linux_file_digest" not in text:
-            text = file_digest_shim + text
+            if "file_digest" in text and "_linux_file_digest" not in text:
+                text = file_digest_shim + text
         path.write_text(text, encoding="utf-8")
 
 elif mode == "id-and-paths":
@@ -144,6 +144,10 @@ elif mode == "install-prebuilt":
     src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
     src = replace_atv_strings(src, app_id, app_name, content_id, pkg_dir, mb_dir)
 
+    src = re.sub(r',\s*"vram\.txt"', "", src)
+    src = re.sub(r'"vram\.txt"\s*,\s*', "", src)
+    src = re.sub(r"(\{\s*1\s*,\s*2\s*,\s*3\s*),\s*4\s*,", r"\1,", src)
+
     src = re.sub(
         r"static int compatible_installation\(void\)\s*\{.*?\n\}",
         "static int compatible_installation(void){\n return 1;\n}",
@@ -186,9 +190,16 @@ elif mode == "install-prebuilt":
  char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);if(files[i]<0){notice("Package content missing. Nothing installed.");goto end;}}"""
     new_open_loop = """ const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
  char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);
- if(files[i]<0&&(i==0||i==1||i==2||i==3||i==4)){notice("Package content missing. Nothing installed.");goto end;}}"""
+ if(files[i]<0&&(i==0||i==1||i==2||i==3)){notice("Package content missing. Nothing installed.");goto end;}}"""
     if old_open_loop in src:
         src = src.replace(old_open_loop, new_open_loop, 1)
+    else:
+        src = re.sub(
+            r'files\[i\]\s*=\s*open\(path,\s*O_RDONLY\);\s*if\s*\(\s*files\[i\]\s*<\s*0\s*\)\s*\{\s*notice\("Package content missing\. Nothing installed\."\);\s*goto end;\s*\}',
+            'files[i]=open(path,O_RDONLY);if(files[i]<0&&(i==0||i==1||i==2||i==3)){notice("Package content missing. Nothing installed.");goto end;}',
+            src,
+            count=1,
+        )
 
     src = src.replace(
         'if(path_stat(ROOT "/system.sfs",&st)||!S_ISREG(st.st_mode)||(uint64_t)st.st_size!=SYSTEM_BYTES){',
@@ -290,53 +301,53 @@ elif mode == "boot-stage":
     fw_selector_code = """extern int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, const void *newp, size_t newlen);
 
 static int detect_ps4_fw_code(void) {
- int osreldate = 0;
- size_t len = sizeof(osreldate);
- if (sysctlbyname("kern.osreldate", &osreldate, &len, NULL, 0) == 0 && osreldate > 0) {
- /* FreeBSD/PS4 osreldate encodes major/minor in hex (e.g. 0x1402 -> 1402) */
- int major = (osreldate >> 8) & 0xff;
- int minor = osreldate & 0xff;
- if (major > 0 && minor < 100) {
- return major * 100 + minor;
- }
- return osreldate;
- }
- return 0;
+    int osreldate = 0;
+    size_t len = sizeof(osreldate);
+    if (sysctlbyname("kern.osreldate", &osreldate, &len, NULL, 0) == 0 && osreldate > 0) {
+        /* FreeBSD/PS4 osreldate encodes major/minor in hex (e.g. 0x1402 -> 1402) */
+        int major = (osreldate >> 8) & 0xff;
+        int minor = osreldate & 0xff;
+        if (major > 0 && minor < 100) {
+            return major * 100 + minor;
+        }
+        return osreldate;
+    }
+    return 0;
 }
 
 static const unsigned char *select_payload_for_fw(int fw_code, size_t *out_size, const char **out_name) {
 #ifdef LINUX_PAYLOAD_COUNT
- const linux_payload_entry_t *fallback = NULL;
- for (size_t i = 0; i < LINUX_PAYLOAD_COUNT; i++) {
- const linux_payload_entry_t *e = &linux_payload_entries[i];
- if (fw_code > 0 && e->fw_version == fw_code && e->data && e->size > 0) {
- *out_size = e->size;
- if (out_name) *out_name = e->name;
- return e->data;
- }
- if (e->is_generic && e->data && e->size > 0) {
- if (!fallback || strlen(e->name) < strlen(fallback->name)) {
- fallback = e;
- }
- }
- }
- if (fallback) {
- *out_size = fallback->size;
- if (out_name) *out_name = fallback->name;
- return fallback->data;
- }
- for (size_t i = 0; i < LINUX_PAYLOAD_COUNT; i++) {
- const linux_payload_entry_t *e = &linux_payload_entries[i];
- if (e->data && e->size > 0) {
- *out_size = e->size;
- if (out_name) *out_name = e->name;
- return e->data;
- }
- }
+    const linux_payload_entry_t *fallback = NULL;
+    for (size_t i = 0; i < LINUX_PAYLOAD_COUNT; i++) {
+        const linux_payload_entry_t *e = &linux_payload_entries[i];
+        if (fw_code > 0 && e->fw_version == fw_code && e->data && e->size > 0) {
+            *out_size = e->size;
+            if (out_name) *out_name = e->name;
+            return e->data;
+        }
+        if (e->is_generic && e->data && e->size > 0) {
+            if (!fallback || strlen(e->name) < strlen(fallback->name)) {
+                fallback = e;
+            }
+        }
+    }
+    if (fallback) {
+        *out_size = fallback->size;
+        if (out_name) *out_name = fallback->name;
+        return fallback->data;
+    }
+    for (size_t i = 0; i < LINUX_PAYLOAD_COUNT; i++) {
+        const linux_payload_entry_t *e = &linux_payload_entries[i];
+        if (e->data && e->size > 0) {
+            *out_size = e->size;
+            if (out_name) *out_name = e->name;
+            return e->data;
+        }
+    }
 #endif
- *out_size = linux_bundled_payload_size;
- if (out_name) *out_name = "multiboot.bin";
- return linux_bundled_payload;
+    *out_size = linux_bundled_payload_size;
+    if (out_name) *out_name = "multiboot.bin";
+    return linux_bundled_payload;
 }
 """
 
