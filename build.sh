@@ -399,7 +399,8 @@ eval "$(python3 "${SRC_DIR}/stage_assets.py" multiboot-assets \
   "${MB_BAIKAL_KRN_NAME:-}" \
   "${MB_INI_NAME:-}" \
   "${MESA_TARBALL:-}" \
-  "${MB_BIN_SRC}")"
+  "${MB_BIN_SRC}" \
+  "${MB_FETCHED_ASSETS:-}")"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
@@ -412,7 +413,7 @@ copy_from_src "${SRC_DIR}/build-payload.py" "${ATV_REL}/build-payload.py" 1
 chmod +x "${ATV_REL}/build-payload.py"
 
 python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
-python3 "${SRC_DIR}/patch_release_meta.py" "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}"
+python3 "${SRC_DIR}/patch_release_meta.py" "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}" "${ASSETS_DIR}/staged-assets.json"
 
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
