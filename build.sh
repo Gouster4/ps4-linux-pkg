@@ -558,29 +558,29 @@ src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
 src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
 
+# Only comment out single-statement calls/components, never bare `if (...)` headers
 lines = src.splitlines(keepends=True)
 out_lines = []
-prev_commented_if = False
 for line in lines:
     stripped = line.lstrip()
     if (
         re.search(r'\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata)\b', line)
         and '{' not in line
         and '}' not in line
-        and stripped.startswith(('if', 'component', 'copy_file', 'path_stat'))
+        and not stripped.startswith(('if', 'else'))
+        and stripped.endswith(';')
     ):
         out_lines.append('/* skipped partition step: ' + line.rstrip('\r\n') + ' */\n')
-        prev_commented_if = stripped.startswith('if')
-    elif prev_commented_if and stripped.startswith('else if'):
-        out_lines.append(re.sub(r'^(\s*)else\s+if\b', r'\1if', line, count=1))
-        prev_commented_if = False
     else:
         out_lines.append(line)
-        prev_commented_if = False
 
 src = ''.join(out_lines)
 
 mesa_helper = f"""
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+
 static int install_multiboot_mesa(void){{
  const char *src_path=ASSET_ROOT "/ps4-mesa.tar.xz";
  const char *dst_dir="{home_dir}";
