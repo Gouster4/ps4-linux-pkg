@@ -262,7 +262,7 @@ elif mode == "boot-stage":
         src = src.replace(old_open, new_open, 1)
     src = src.replace("if(code==ECONNREFUSED){", "if(code==ECONNREFUSED||code==61){", 1)
 
-    # For direct raw ps4-multiboot .bin delivery, close UI and return 0 right after send succeeds
+    # Send the raw multiboot payload embedded from MB_BIN_SRC to GoldHEN BinLoader
     direct_send_block = """ size_t sent=0;int rc=linux_send_payload(linux_bundled_payload,sizeof(linux_bundled_payload),&sent),saved=errno;
  char line[256];snprintf(line,sizeof(line),"Payload delivery result=%d bytes=%zu/%zu errno=%d.\\n",rc,sent,sizeof(linux_bundled_payload),rc?saved:0);marker(line);
  if(rc)return fail(saved==ECONNREFUSED||saved==61?"Enable GoldHEN > Servers > BinLoader, then open again.":"Payload could not be sent",saved);
