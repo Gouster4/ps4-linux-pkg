@@ -311,7 +311,7 @@ curl -fsSL -H "Accept: application/vnd.github+json" "${AUTH_HDR[@]}" \
   "https://api.github.com/repos/blue0x1/ps4-multiboot/releases?per_page=20" \
   -o "${TMP_SCRIPTS}/mb_releases.json"
 
-eval "$(python3 "${SRC_DIR}/parse_mb_releases.py" "${TMP_SCRIPTS}/mb_releases.json" "${VRAM}")"
+eval "$(python3 "${SRC_DIR}/parse_mb_releases.py" "${TMP_SCRIPTS}/mb_releases.json")"
 
 download_mb_asset() {
   local url="$1"
@@ -399,14 +399,13 @@ else
   exit 1
 fi
 
-# --- 8. Patch bootargs.txt with VRAM from config ---
-python3 "${SRC_DIR}/patch_bootargs.py" "${MB_DL_DIR}" "${ASSETS_DIR}/bootargs.txt" "${VRAM}"
+# --- 8. Patch bootargs.txt from multiboot release + config bootargs ---
+python3 "${SRC_DIR}/patch_bootargs.py" "${MB_DL_DIR}" "${ASSETS_DIR}/bootargs.txt" "${BOOTARGS:-}"
 
 # --- 9. Stage boot files & ps4-mesa.tar.xz, align build-release.py, and build PKG ---
 eval "$(python3 "${SRC_DIR}/stage_assets.py" multiboot-assets \
   "${ASSETS_DIR}" \
   "${MB_DL_DIR}" \
-  "${VRAM}" \
   "${MB_KRN_NAME:-}" \
   "${MB_BAIKAL_KRN_NAME:-}" \
   "${MB_INI_NAME:-}" \
