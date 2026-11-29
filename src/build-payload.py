@@ -26,8 +26,8 @@ sha = hashlib.sha256(blob).hexdigest()
 rows = [",".join(f"0x{v:02x}" for v in blob[i : i + 16]) for i in range(0, len(blob), 16)]
 
 header_text = (
-    f'#define ATV_PAYLOAD_SHA256 "{sha}"\n'
-    f"static const unsigned char atv_bundled_payload[] = {{\n"
+    f'#define LINUX_PAYLOAD_SHA256 "{sha}"\n'
+    f"static const unsigned char linux_bundled_payload[] = {{\n"
     + ",\n".join(rows)
     + "\n};\n"
 )
