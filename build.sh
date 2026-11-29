@@ -539,14 +539,20 @@ src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
 src = src.replace('"/data/android"', f'"{mb_dir}"')
 
-src = re.sub(
-    r'([^\n]*\b(?:system|vendor|data|userdata)\.(?:img|sfs|ext4)[^\n]*;)',
-    r'/* skipped data partition step: \1 */',
-    src,
-)
+out_lines = []
+for line in src.splitlines(keepends=True):
+    if (
+        re.search(r'\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata)\b', line)
+        and '{' not in line
+        and '}' not in line
+        and line.lstrip().startswith(('if', 'component', 'copy_file', 'path_stat'))
+    ):
+        out_lines.append('/* skipped partition step: ' + line.rstrip('\r\n') + ' */\n')
+    else:
+        out_lines.append(line)
 
-p.write_text(src, encoding="utf-8")
-print("Patched install-prebuilt.c to target /data/linux and skip data partition only")
+p.write_text(''.join(out_lines), encoding="utf-8")
+print("Patched install-prebuilt.c safely")
 PY
 
 python3 - "${ATV_REL}/source/boot-stage.c" "${PKG_INSTALL_DIR}" <<'PY'
@@ -615,7 +621,6 @@ else
   echo "Warning: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
 fi
 
-# Placeholder file in assets/ so expected_assets / asset open checks do not fail without wrapping ELF
 : > "${ASSETS_DIR}/linux.elf"
 
 # --- 8. Patch bootargs.txt with VRAM from config (leave loader & initramfs untouched) ---
@@ -701,22 +706,18 @@ python3 "${ATV_REL}/prepare-build.py" \
 
 apply_id_and_path_patches
 
-# Patch build-release.py (no embed-payload.py), build-payload.py (raw .bin -> bundled-payload.h),
-# and boot-payload.c (no local-payload-image.h or PAYLOAD_* offset patches)
 python3 - "${ATV_REL}" "${MB_BIN_SRC:-}" <<'PY'
 import pathlib, re, sys
 
 rel = pathlib.Path(sys.argv[1])
 raw_bin = sys.argv[2]
 
-# 1. Remove embed-payload.py invocation from build-release.py
 rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
     txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
     rel_py.write_text(txt, encoding="utf-8")
 
-# 2. Patch build-payload.py to embed the raw multiboot .bin directly into bundled-payload.h
 payload_py = rel / "build-payload.py"
 if payload_py.exists():
     payload_py.write_text(f"""#!/usr/bin/env python3
@@ -748,7 +749,6 @@ m = {{
 print('Bundled raw multiboot payload:', len(blob), 'bytes;', digest)
 """, encoding="utf-8")
 
-# 3. Remove local-payload-image.h and stub FN/VAR offset patches in boot-payload.c
 boot_c = rel / "source/boot-payload.c"
 if boot_c.exists():
     src = boot_c.read_text(encoding="utf-8")
