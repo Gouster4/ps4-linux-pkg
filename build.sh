@@ -584,6 +584,8 @@ mb_dir = sys.argv[2]
 src = p.read_text(encoding="utf-8")
 
 helper_code = f"""
+static int stage_linux_err = 0;
+
 static int copy_fd_to_multiboot(int src_fd, const char *dst_path) {{
  if (src_fd < 0) return 0;
  struct stat src_st;
@@ -610,16 +612,19 @@ static int copy_fd_to_multiboot(int src_fd, const char *dst_path) {{
  return 0;
 }}
 
-static int stage_linux_to_multiboot(void *arg) {{
+static void stage_linux_to_multiboot(void *arg) {{
  (void)arg;
+ stage_linux_err = 0;
  (void)mkdir("{mb_dir}", 0755);
  for (int i = 0; i < BASE_ASSET_COUNT; i++) {{
   if (files[i] < 0) continue;
   char dst[256];
   snprintf(dst, sizeof(dst), "{mb_dir}/%s", names[i]);
-  if (copy_fd_to_multiboot(files[i], dst) != 0) return -1;
+  if (copy_fd_to_multiboot(files[i], dst) != 0) {{
+   stage_linux_err = -1;
+   return;
+  }}
  }}
- return 0;
 }}
 """
 
@@ -635,7 +640,7 @@ new_loop = """ for(int i=0;i<ASSET_COUNT;i++){
  const char *name=i<BASE_ASSET_COUNT?names[i]:bundled_apps[i-BASE_ASSET_COUNT].file;
  char path[128];snprintf(path,sizeof(path),ASSET_ROOT "/%s",name);files[i]=open(path,O_RDONLY);
  }
- if(ps4_as_root(stage_linux_to_multiboot,NULL)){boot_requested=0;notice("Could not copy Linux boot files to /data/linux.");}
+ if(ps4_as_root(stage_linux_to_multiboot,NULL)||stage_linux_err!=0){boot_requested=0;notice("Could not copy Linux boot files to /data/linux.");}
  else{boot_requested=1;}"""
 
 assert old_loop in src, "Expected asset open loop not found in install-prebuilt.c"
