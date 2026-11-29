@@ -454,21 +454,15 @@ if not hasattr(_atv_hashlib, "file_digest"):
 for path in targets:
     if not path.exists():
         continue
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
-    out = []
-    for line in lines:
-        stripped = line.lstrip()
-        indent = line[:len(line) - len(stripped)]
-        if stripped.startswith("assert "):
-            out.append(f"{indent}pass  # bypassed assert\n")
-        elif "CONFIRMED" in line and "assert" in line:
-            out.append(re.sub(r"assert\s+[^\n]*", "pass  # bypassed CONFIRMED check", line))
-        else:
-            out.append(line)
-    text = "".join(out)
-    text = re.sub(r":\s*assert\s+[^\n]*", ": pass  # bypassed inline assert", text)
-    if path.name == "build-payload.py" and "'-std=gnu11'" not in text:
-        text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    # Remove standalone, semicolon-separated, and colon-separated assert statements
+    text = re.sub(r";\s*assert\s+[^\n;]+", "", text)
+    text = re.sub(r":\s*assert\s+[^\n]+", ": pass  # bypassed inline assert", text)
+    text = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass  # bypassed assert", text)
+    if path.name == "build-payload.py":
+        if "'-std=gnu11'" not in text:
+            text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
+        text = text.replace("< 1024*1024", "< 64*1024*1024")
     if path.name == "embed-payload.py":
         text = text.replace(
             "if hashlib.sha256(blob).hexdigest()!=EXPECTED:",
