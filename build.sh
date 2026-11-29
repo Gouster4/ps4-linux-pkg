@@ -698,21 +698,16 @@ else
   echo "Warning: No downloaded ps4-multiboot .bin asset found in ${MB_DL_DIR}"
 fi
 
-# --- 8. Patch: Load bootargs from ps4-multiboot releases, apply .ini VRAM, and read from /data/linux ---
-patch_bootargs_and_payload() {
+# --- 8. Load bootargs from ps4-multiboot assets and apply .ini VRAM without patching loader C code ---
+patch_bootargs_vram() {
   local bootargs_out="${ASSETS_DIR}/bootargs.txt"
-  local payload_c="${ATV_REL}/source/boot-payload.c"
-  local payload_json="${WORK_DIR}/package/payload-build.json"
 
-  python3 - "${MB_DL_DIR}" "${bootargs_out}" "${VRAM}" "${MULTIBOOT_DIR}" "${payload_c}" "${payload_json}" <<'PY'
-import hashlib, json, pathlib, re, sys
+  python3 - "${MB_DL_DIR}" "${bootargs_out}" "${VRAM}" <<'PY'
+import pathlib, re, sys
 
-dl_dir_str, out_str, vram_str, mb_dir, payload_c_str, payload_json_str = sys.argv[1:]
-dl_dir = pathlib.Path(dl_dir_str)
-vram = int(vram_str)
-out_path = pathlib.Path(out_str)
-payload_c = pathlib.Path(payload_c_str)
-payload_json = pathlib.Path(payload_json_str)
+dl_dir = pathlib.Path(sys.argv[1])
+out_path = pathlib.Path(sys.argv[2])
+vram = int(sys.argv[3])
 
 raw_text = ""
 for cand in sorted(dl_dir.glob("*bootargs*")):
@@ -727,7 +722,6 @@ if not raw_text:
 
 line = re.sub(r"[\r\n]+", " ", raw_text)
 line = re.sub(r"\s+", " ", line).strip()
-line = line.replace("/data/payloads", mb_dir)
 
 vram_token = f"vram={vram}"
 if re.search(r"\bvram=\d+\b", line):
@@ -737,68 +731,11 @@ else:
 
 out_path.parent.mkdir(parents=True, exist_ok=True)
 out_path.write_text(line + "\n", encoding="utf-8")
-print(f"Wrote PKG-bundled bootargs.txt -> {out_path}: {line}")
-
-marker = "/* __ATV_BOOTARGS_FALLBACK_PATCH__ */"
-c_src = payload_c.read_text(encoding="utf-8")
-
-helper = f"""{marker}
-static size_t atv_cstr_len(const char *s) {{
- size_t n = 0;
- while (s && s[n]) n++;
- return n;
-}}
-static int atv_read_bootargs_with_fallback(char *args, size_t args_cap) {{
- static const char *const candidates[] = {{
-  "/data/linux/bootargs.txt",
-  "/data/linux/boot/bootargs.txt",
-  ATV_BOOT_DIR "/bootargs.txt"
- }};
- for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {{
-  int f = open(candidates[i], O_RDONLY, 0);
-  if (f >= 0) {{
-   for (size_t z = 0; z < args_cap; z++) args[z] = 0;
-   ssize_t g = read(f, args, args_cap - 1);
-   close(f);
-   if (g > 0) {{
-    for (ssize_t j = 0; j < g; j++) {{
-     if (args[j] == '\\n' || args[j] == '\\r') args[j] = ' ';
-    }}
-    while (g > 0 && (args[g - 1] == ' ' || args[g - 1] == '\\t')) {{
-     args[--g] = 0;
-    }}
-    if (g > 0) return 0;
-   }}
-  }}
- }}
- return -104;
-}}
-"""
-
-old_block = """ char args[1024]={0};int fd=open(ATV_BOOT_DIR "/bootargs.txt",O_RDONLY,0);
- if(fd<0){out.rc=-104;goto done;}ssize_t got=read(fd,args,sizeof(args)-1);close(fd);
- if(got<=0){out.rc=-105;goto done;}"""
-
-new_block = """ char args[1024]={0};
- if(atv_read_bootargs_with_fallback(args,sizeof(args))!=0){out.rc=-104;goto done;}
- ssize_t got=(ssize_t)atv_cstr_len(args);"""
-
-c_src = c_src.replace("__builtin_strlen(args)", "atv_cstr_len(args)")
-if marker not in c_src:
-    c_src = c_src.replace("static int control_fd=-1;", helper + "\nstatic int control_fd=-1;", 1)
-    c_src = c_src.replace(old_block, new_block, 1)
-    payload_c.write_text(c_src, encoding="utf-8")
-    print(f"Patched /data/linux bootargs reader into {payload_c}")
-
-if payload_json.exists():
-    data = json.loads(payload_json.read_text(encoding="utf-8"))
-    if isinstance(data, dict) and "source_sha256" in data:
-        data["source_sha256"] = hashlib.sha256(payload_c.read_bytes()).hexdigest()
-        payload_json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+print(f"Wrote bootargs.txt -> {out_path}: {line}")
 PY
 }
 
-patch_bootargs_and_payload
+patch_bootargs_vram
 
 # --- 9. Stage assets, generate local-payload-image.h, prepare helpers, and build PKG ---
 printf "32\n" > "${ASSETS_DIR}/data-gib.txt"
