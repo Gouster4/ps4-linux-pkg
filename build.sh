@@ -539,17 +539,27 @@ src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
 src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
 src = src.replace('"/data/android"', f'"{mb_dir}"')
 
+# Avoid orphaning 'else if' branches when commenting out an 'if' line containing system.sfs/data/userdata
+lines = src.splitlines(keepends=True)
 out_lines = []
-for line in src.splitlines(keepends=True):
+prev_commented_if = False
+for line in lines:
+    stripped = line.lstrip()
     if (
         re.search(r'\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata)\b', line)
         and '{' not in line
         and '}' not in line
-        and line.lstrip().startswith(('if', 'component', 'copy_file', 'path_stat'))
+        and stripped.startswith(('if', 'component', 'copy_file', 'path_stat'))
     ):
         out_lines.append('/* skipped partition step: ' + line.rstrip('\r\n') + ' */\n')
+        prev_commented_if = stripped.startswith('if')
+    elif prev_commented_if and stripped.startswith('else if'):
+        fixed_line = re.sub(r'^(\s*)else\s+if\b', r'\1if', line, count=1)
+        out_lines.append(fixed_line)
+        prev_commented_if = False
     else:
         out_lines.append(line)
+        prev_commented_if = False
 
 p.write_text(''.join(out_lines), encoding="utf-8")
 print("Patched install-prebuilt.c safely")
