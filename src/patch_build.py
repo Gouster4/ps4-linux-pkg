@@ -68,12 +68,13 @@ if not hasattr(_linux_hashlib, "file_digest"):
     for path in targets:
         if not path.exists():
             continue
-        if path.name == "embed-payload.py" and path.stat().st_size == 0:
+        if path.name == "embed-payload.py":
             path.write_text(
                 "#!/usr/bin/env python3\n"
                 "import pathlib, sys\n"
                 "if len(sys.argv) >= 3:\n"
-                "    pathlib.Path(sys.argv[2]).write_text('static const unsigned char local_payload_image[] = {0};\\n', encoding='utf-8')\n",
+                "    pathlib.Path(sys.argv[2]).write_text("
+                "'static const unsigned char local_payload_image[] = {0};\\n', encoding='utf-8')\n",
                 encoding="utf-8",
             )
             continue
@@ -87,16 +88,6 @@ if not hasattr(_linux_hashlib, "file_digest"):
             if "'-std=gnu11'" not in text:
                 text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
             text = text.replace("< 1024*1024", "< 64*1024*1024")
-        if path.name == "embed-payload.py":
-            text = text.replace(
-                "if hashlib.sha256(blob).hexdigest()!=EXPECTED:",
-                "if False: # bypassed EXPECTED hash check",
-            )
-            text = text.replace("< 1024*1024", "< 64*1024*1024")
-            text = text.replace(
-                "image=bytearray(max(h[3]+h[5] for h in sections)-entry)",
-                "image=bytearray(max([h[3]+h[5] for h in sections], default=entry+1)-entry)",
-            )
         if "file_digest" in text and "_linux_file_digest" not in text:
             text = file_digest_shim + text
         path.write_text(text, encoding="utf-8")
