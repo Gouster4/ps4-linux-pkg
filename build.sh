@@ -1,3 +1,12 @@
+id=LNUX00001
+content_id=IV0000-LNUX00001_00-PS4LINUXMB0000
+name=Linux for PS4
+vram=2048
+```[span_3](start_span)[span_3](end_span)[span_4](start_span)[span_4](end_span)
+
+### Prepared `build.sh`
+
+```bash
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -55,6 +64,7 @@ read_kv() {
 VRAM=$(read_kv "vram")
 APP_ID=$(read_kv "id")
 APP_NAME=$(read_kv "name")
+CONTENT_ID=$(read_kv "content_id")
 
 : "${VRAM:?Error: vram is missing in ${CFG_FILE}}"
 : "${APP_ID:?Error: id is missing in ${CFG_FILE}}"
@@ -65,8 +75,12 @@ if [ "${#APP_ID}" -ne 9 ]; then
   exit 1
 fi
 
+if [ -z "${CONTENT_ID}" ]; then
+  CONTENT_ID="IV0000-${APP_ID}_00-PS4LINUXMB0000"
+fi
+
 PKG_INSTALL_DIR="/user/app/${APP_ID}"
-echo "Config: id=${APP_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_parent=${MB_BOOT_PARENT}, home_dir=${MB_HOME_DIR}"
+echo "Config: id=${APP_ID}, content_id=${CONTENT_ID}, name=${APP_NAME}, vram=${VRAM}, pkg_dir=${PKG_INSTALL_DIR}, boot_parent=${MB_BOOT_PARENT}, home_dir=${MB_HOME_DIR}"
 
 # --- 2. Clone source repos & pinned PS4 SDKs ---
 [ -d "${WORK_DIR}/android-tv-ps4/.git" ] || git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git "${WORK_DIR}/android-tv-ps4"
@@ -499,14 +513,15 @@ PY
 bypass_build_checks
 
 apply_id_and_path_patches() {
-  python3 - "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}" <<'PY'
+  python3 - "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}" <<'PY'
 import pathlib, re, sys
 
 work_dir = pathlib.Path(sys.argv[1])
 app_id = sys.argv[2]
 app_name = sys.argv[3]
-pkg_dir = sys.argv[4]
-mb_dir = sys.argv[5]
+content_id = sys.argv[4]
+pkg_dir = sys.argv[5]
+mb_dir = sys.argv[6]
 
 targets = [
     work_dir / "prepared",
@@ -533,7 +548,9 @@ for base in targets:
             continue
         new_txt = re.sub(r"/user/app/[A-Za-z0-9]{9}", pkg_dir, txt)
         new_txt = new_txt.replace("/user/app/ps4-android", pkg_dir)
+        new_txt = new_txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
         new_txt = re.sub(r"\bATVX13001\b", app_id, new_txt)
+        new_txt = new_txt.replace("Android TV for PS4", app_name)
         new_txt = new_txt.replace("Android TV", app_name).replace("android-tv", app_id.lower())
         new_txt = new_txt.replace("/data/android", mb_dir)
         if new_txt != txt:
@@ -759,18 +776,30 @@ ensure_clang_18
 ensure_pil
 ensure_libssl
 
+python3 - "${ATV_REL}/prepare-build.py" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" <<'PY'
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+app_id, content_id, app_name = sys.argv[2], sys.argv[3], sys.argv[4]
+if p.exists():
+    txt = p.read_text(encoding="utf-8")
+    txt = txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
+    txt = txt.replace("ATVX13001", app_id)
+    txt = txt.replace("Android TV for PS4", app_name)
+    p.write_text(txt, encoding="utf-8")
+PY
+
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
   --libjbc "${WORK_DIR}/libjbc" \
   --payload-sdk "${WORK_DIR}/ps4-payload-sdk" \
   --output "${WORK_DIR}/prepared"
 
-apply_id_and_path_patches
-
-python3 - "${ATV_REL}" <<'PY'
+python3 - "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" <<'PY'
 import pathlib, re, sys
 
 rel = pathlib.Path(sys.argv[1])
+app_id, content_id, app_name = sys.argv[2], sys.argv[3], sys.argv[4]
 rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
@@ -785,8 +814,13 @@ if rel_py.exists():
         "pass  # custom multiboot initramfs",
         txt,
     )
+    txt = txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
+    txt = txt.replace("ATVX13001", app_id)
+    txt = txt.replace("Android TV for PS4", app_name)
     rel_py.write_text(txt, encoding="utf-8")
 PY
+
+apply_id_and_path_patches
 
 copy_from_src "${SRC_DIR}/build-payload.py" "${ATV_REL}/build-payload.py" 1
 chmod +x "${ATV_REL}/build-payload.py"
@@ -823,3 +857,10 @@ if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
 else
   echo "Warning: No .pkg file was produced."
 fi
+```[span_5](start_span)[span_5](end_span)[span_6](start_span)[span_6](end_span)[span_7](start_span)[span_7](end_span)
+
+### Steps to Apply and Verify
+
+http://googleusercontent.com/lmdx_content/mSXmTBJGQvGRJUyxKJlMTrNLURHjbyHaHCMWMPeXztAuNHONYlGknKkaFBeBUDWAqQFrixmoezUdbXeVQDsjyJodLaBGBEimdTEWYGADtzeWuiWauEqwPMnJXNsdPAMMdDvwAFQXUYrHtkZhNBhovjJgwuaHueJlkOeVABhqgRbMFLeYOaVnxLwxvpoSOfZfYLqXMofDNJuxQdDpsanAxNXHWsnqpHaOxaXwLpHZUOGbdDYaGbaEMIcwPcnpNUrfCqBDGeNnFoTPLiqVBEpICHmJpRnKEDInXnLFeMLfdSjkoFyBbhhGXPwneePzIPhjRmRtyEJKSWYLaRGgwlakLVPlDxebOUhdcmgfekWPTTAUiKMcBrRjylKAJNCopRaOPwJNvUCcvUCvJkZoALbDCqQaFnyjKBWUmIWKfEaSLscNSfskespsvJcRvlQhCbPOJEnVXQxsBGTyjuStieLqUZwVNUMWZynZjmXvVFWDJusaraPOqtlQvJesavieLmNpCUNMeZpakZTbRzkoAdWSKrNsJYjbePFXvoITknOunsBEIZCkRzHMYtfBhPbRktnGWDDmpDfFTpdyiBfBVbdkoQAwwvyzEqIAhRpdSCPjJGdwDVf1471279
+
+http://googleusercontent.com/lmdx_content/yUTElvyoNiGqSWTuaeSkqhjWwFYOwjLNHUFfGHbBJLHnToqGBhdwHQYmwTUgZMSUfRvGkMkEUPfrKiEepIAfnDtJegUwQdHGfSkfVfooQZpgexMDOMRUzkWvVyhguahKuxCpscsrWAcPQsuWEqgdvOdZWfkVuAsewcwEObUtftYgpEVmuEeKmLDHXVqlWosThRVIFcuTroscBAsSSkHUrxwVWmszhKlSXOzDSrlzbxMIjqohRBMNJSAJqnftayRlErPbmsSRRQLrgKUoEvHSuEiypdjQUkbReXveQnnE1471280
