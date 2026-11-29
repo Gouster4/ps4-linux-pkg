@@ -12,25 +12,25 @@ if mode == "bypass-checks":
         rel / "embed-payload.py",
         rel / "build-release.py",
     ]
-    file_digest_shim = """import hashlib as _atv_hashlib
-if not hasattr(_atv_hashlib, "file_digest"):
-    def _atv_file_digest(file_obj, digest, _bufsize=65536):
-        h = _atv_hashlib.new(digest)
+    file_digest_shim = """import hashlib as _linux_hashlib
+if not hasattr(_linux_hashlib, "file_digest"):
+    def _linux_file_digest(file_obj, digest, _bufsize=65536):
+        h = _linux_hashlib.new(digest)
         while True:
             chunk = file_obj.read(_bufsize)
             if not chunk:
                 break
             h.update(chunk)
         return h
-    _atv_hashlib.file_digest = _atv_file_digest
+    _linux_hashlib.file_digest = _linux_file_digest
 """
     for path in targets:
         if not path.exists():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         text = re.sub(r";\s*assert\s+[^\n;]+", "", text)
-        text = re.sub(r":\s*assert\s+[^\n]+", ": pass  # bypassed inline assert", text)
-        text = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass  # bypassed assert", text)
+        text = re.sub(r":\s*assert\s+[^\n]+", ": pass # bypassed inline assert", text)
+        text = re.sub(r"(?m)^([ \t]*)assert\s+[^\n]+$", r"\1pass # bypassed assert", text)
         if path.name == "build-payload.py":
             if "'-std=gnu11'" not in text:
                 text = text.replace("flags=[", "flags=['-std=gnu11',", 1)
@@ -38,14 +38,14 @@ if not hasattr(_atv_hashlib, "file_digest"):
         if path.name == "embed-payload.py":
             text = text.replace(
                 "if hashlib.sha256(blob).hexdigest()!=EXPECTED:",
-                "if False:  # bypassed EXPECTED hash check",
+                "if False: # bypassed EXPECTED hash check",
             )
             text = text.replace("< 1024*1024", "< 64*1024*1024")
             text = text.replace(
                 "image=bytearray(max(h[3]+h[5] for h in sections)-entry)",
                 "image=bytearray(max([h[3]+h[5] for h in sections], default=entry+1)-entry)",
             )
-        if "file_digest" in text and "_atv_file_digest" not in text:
+        if "file_digest" in text and "_linux_file_digest" not in text:
             text = file_digest_shim + text
         path.write_text(text, encoding="utf-8")
 
@@ -68,8 +68,19 @@ elif mode == "id-and-paths":
                 raw = f.read_bytes()
             except Exception:
                 continue
-            if b"ATVX13001" in raw:
-                f.write_bytes(raw.replace(b"ATVX13001", app_id.encode("ascii")))
+            patched_raw = raw
+            for old_b, new_b in [
+                (b"ATVX13001", app_id.encode("ascii")),
+                (b"PS4ANDROID13-SPARSE-V015", b"PS4LINUX-SPARSE-V015"),
+                (b"PS4ANDROID13-SPARSE-V014", b"PS4LINUX-SPARSE-V014"),
+                (b"atv-launch-control.bin", b"launch-control.bin"),
+                (b"atv-payload-result.bin", b"launch-result.bin"),
+                (b"[PS4ATV]", f"[{app_id}]".encode("ascii")),
+            ]:
+                if old_b in patched_raw:
+                    patched_raw = patched_raw.replace(old_b, new_b)
+            if patched_raw != raw:
+                f.write_bytes(patched_raw)
             try:
                 txt = f.read_text(encoding="utf-8")
             except Exception:
@@ -78,6 +89,18 @@ elif mode == "id-and-paths":
             new_txt = new_txt.replace("/user/app/ps4-android", pkg_dir)
             new_txt = new_txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
             new_txt = re.sub(r"\bATVX13001\b", app_id, new_txt)
+            new_txt = new_txt.replace("PS4ANDROID13-SPARSE-V015", "PS4LINUX-SPARSE-V015")
+            new_txt = new_txt.replace("PS4ANDROID13-SPARSE-V014", "PS4LINUX-SPARSE-V014")
+            new_txt = new_txt.replace("atv-launch-control.bin", "launch-control.bin")
+            new_txt = new_txt.replace("atv-payload-result.bin", "launch-result.bin")
+            new_txt = new_txt.replace("[PS4ATV]", f"[{app_id}]")
+            new_txt = new_txt.replace("ATV_PAYLOAD_SHA256", "LINUX_PAYLOAD_SHA256")
+            new_txt = new_txt.replace("atv_bundled_payload", "linux_bundled_payload")
+            new_txt = new_txt.replace("ATV_CONTROL_PATH", "LINUX_CONTROL_PATH")
+            new_txt = new_txt.replace("ATV_RESULT_PATH", "LINUX_RESULT_PATH")
+            new_txt = new_txt.replace("ATV_BOOT_DIR", "LINUX_BOOT_DIR")
+            new_txt = re.sub(r"\batv_send_payload\b", "linux_send_payload", new_txt)
+            new_txt = re.sub(r"\batv_launch_with_progress\b", "linux_launch_with_progress", new_txt)
             # Replace longer phrase before shorter prefix
             new_txt = new_txt.replace("Android TV for PS4", app_name)
             new_txt = new_txt.replace("Android TV", app_name)
@@ -95,6 +118,9 @@ elif mode == "install-prebuilt":
     src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
     src = re.sub(r'(#define\s+BOOT_PARENT\s+)\S+', rf'\1"{boot_parent}"', src)
     src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
+    src = src.replace("atv-launch-control.bin", "launch-control.bin")
+    src = src.replace("atv-payload-result.bin", "launch-result.bin")
+    src = src.replace("[PS4ATV]", "[LNUX00001]")
 
     # Skip optional archives if their source fds were not opened (-1)
     src = src.replace(
@@ -111,7 +137,7 @@ elif mode == "install-prebuilt":
     for line in lines:
         stripped = line.lstrip()
         if (
-            re.search(r"\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata)\b", line)
+            re.search(r"\b(?:system\.sfs|system\.img\.gz|data\.zip|userdata|PS4ANDROID13-SPARSE-V01[45])\b", line)
             and "{" not in line
             and "}" not in line
             and not stripped.startswith(("if", "else"))
@@ -151,24 +177,23 @@ static int install_multiboot_mesa(void){{
         anchor = "static int installation_ready(void){"
         if anchor in src:
             src = src.replace(anchor, mesa_helper + "\n" + anchor, 1)
-        # Insert before the first install_boot() call inside install_or_boot()
-        first_boot_call = 'if(install_boot()){boot_failure("Boot files need recovery'
-        replacement = (
-            'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
-            + home_dir
-            + '");return;}\n  '
-            + first_boot_call
-        )
-        if first_boot_call in src:
-            src = src.replace(first_boot_call, replacement, 1)
-        else:
-            src = src.replace(
-                "if(install_boot()){boot_failure(",
+            first_boot_call = 'if(install_boot()){boot_failure("Boot files need recovery'
+            replacement = (
                 'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
                 + home_dir
-                + '");return;}\n  if(install_boot()){boot_failure(',
-                1,
+                + '");return;}\n '
+                + first_boot_call
             )
+            if first_boot_call in src:
+                src = src.replace(first_boot_call, replacement, 1)
+            else:
+                src = src.replace(
+                    "if(install_boot()){boot_failure(",
+                    'if(install_multiboot_mesa()){failure("Cannot install ps4-mesa.tar.xz to '
+                    + home_dir
+                    + '");return;}\n if(install_boot()){boot_failure(',
+                    1,
+                )
     p.write_text(src, encoding="utf-8")
     print("Patched install-prebuilt.c")
 
@@ -178,6 +203,13 @@ elif mode == "boot-stage":
     src = p.read_text(encoding="utf-8")
     src = re.sub(r'(#define\s+ROOT\s+)"[^"]+"', rf'\1"{pkg_dir}"', src)
     src = src.replace('"/user/app/ps4-android"', f'"{pkg_dir}"')
+    src = src.replace("atv-launch-control.bin", "launch-control.bin")
+    src = src.replace("atv-payload-result.bin", "launch-result.bin")
+    src = src.replace("[PS4ATV]", "[LNUX00001]")
+    src = src.replace("ATV_PAYLOAD_SHA256", "LINUX_PAYLOAD_SHA256")
+    src = src.replace("atv_bundled_payload", "linux_bundled_payload")
+    src = re.sub(r"\batv_send_payload\b", "linux_send_payload", src)
+    src = re.sub(r"\batv_launch_with_progress\b", "linux_launch_with_progress", src)
     old_open = """ (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
     new_open = """ (void)mkdir(ROOT,0755);
  (void)mkdir(ROOT "/logs",0755);(void)mkdir(ROOT "/logs/previous",0755);"""
@@ -186,20 +218,19 @@ elif mode == "boot-stage":
     src = src.replace("if(code==ECONNREFUSED){", "if(code==ECONNREFUSED||code==61){", 1)
 
     # For direct raw ps4-multiboot .bin delivery, close UI and return 0 right after send succeeds
-    direct_send_block = """ size_t sent=0;int rc=atv_send_payload(atv_bundled_payload,sizeof(atv_bundled_payload),&sent),saved=errno;
- char line[256];snprintf(line,sizeof(line),"Payload delivery result=%d bytes=%zu/%zu errno=%d.\\n",rc,sent,sizeof(atv_bundled_payload),rc?saved:0);marker(line);
+    direct_send_block = """ size_t sent=0;int rc=linux_send_payload(linux_bundled_payload,sizeof(linux_bundled_payload),&sent),saved=errno;
+ char line[256];snprintf(line,sizeof(line),"Payload delivery result=%d bytes=%zu/%zu errno=%d.\\n",rc,sent,sizeof(linux_bundled_payload),rc?saved:0);marker(line);
  if(rc)return fail(saved==ECONNREFUSED||saved==61?"Enable GoldHEN > Servers > BinLoader, then open again.":"Payload could not be sent",saved);
  installer_ui_boot_status("Payload sent","Raw multiboot payload sent to BinLoader.");
  (void)installer_ui_close();
  close_channels();
  return 0;"""
 
-    start_marker = " size_t sent=0;int rc=atv_send_payload("
-    end_marker = "  if(now-started>300000000ULL)"
+    start_marker = " size_t sent=0;int rc=linux_send_payload("
+    end_marker = " if(now-started>300000000ULL)"
     s_idx = src.find(start_marker)
     e_idx = src.find(end_marker)
     if s_idx != -1 and e_idx != -1 and e_idx > s_idx:
-        # Replace from payload send through end of polling loop, keeping closing brace of atv_launch_with_progress
         tail_idx = src.find("sceKernelUsleep(50000);\n }\n}", s_idx)
         if tail_idx != -1:
             src = src[:s_idx] + direct_send_block + "\n" + src[tail_idx + len("sceKernelUsleep(50000);\n }\n"):]
