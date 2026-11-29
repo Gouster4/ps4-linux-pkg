@@ -41,9 +41,23 @@ elif mode == "multiboot-assets":
     assets_dir.mkdir(parents=True, exist_ok=True)
     staged = []
 
-    # Keep linux.elf as a 0-byte asset entry; raw multiboot .bin is embedded directly.
+    # Keep linux.elf as a 0-byte asset entry; raw multiboot .bin is embedded directly
+    # and also staged into assets/multiboot.bin for inclusion in the PKG.
     (assets_dir / "linux.elf").write_bytes(b"")
     staged.append("linux.elf")
+
+    mb_out = assets_dir / "multiboot.bin"
+    if mb_out.exists():
+        mb_out.unlink()
+    if mb_bin_src and pathlib.Path(mb_bin_src).is_file():
+        shutil.copy2(pathlib.Path(mb_bin_src), mb_out)
+        staged.append("multiboot.bin")
+        print(
+            f"Staged multiboot payload asset: {mb_bin_src} -> {mb_out} ({mb_out.stat().st_size} bytes)",
+            file=sys.stderr,
+        )
+    else:
+        raise FileNotFoundError(f"Multiboot payload binary missing: {mb_bin_src}")
 
     (assets_dir / "data-gib.txt").write_text("32\n", encoding="utf-8")
     staged.append("data-gib.txt")
@@ -102,9 +116,6 @@ elif mode == "multiboot-assets":
         print(f"Staged ps4-mesa.tar.xz ({mesa_out.stat().st_size} bytes)", file=sys.stderr)
     else:
         print("No ps4-mesa.tar.xz found in release downloads or MESA_TARBALL; omitting from manifest", file=sys.stderr)
-
-    if mb_bin_src and pathlib.Path(mb_bin_src).is_file():
-        print(f"Direct multiboot payload source verified: {mb_bin_src} ({pathlib.Path(mb_bin_src).stat().st_size} bytes)", file=sys.stderr)
 
     fetched_list = [line.strip() for line in fetched_raw.splitlines() if line.strip()]
     manifest = {
