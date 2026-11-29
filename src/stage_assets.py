@@ -93,18 +93,22 @@ elif mode == "multiboot-assets":
             file=sys.stderr,
         )
 
-    ini_out = assets_dir / "initramfs.cpio.xz"
+    old_xz = assets_dir / "initramfs.cpio.xz"
+    if old_xz.exists():
+        old_xz.unlink()
+
+    ini_out = assets_dir / "initramfs.cpio.gz"
     if ini_out.exists():
         ini_out.unlink()
     ini_src = dl_dir / ini_name if ini_name else None
     if ini_src and ini_src.is_file():
         ftype = subprocess.check_output(["file", "-b", str(ini_src)], text=True, stderr=subprocess.DEVNULL).lower()
-        if "xz" in ftype:
+        if "gzip" in ftype or ini_src.suffix == ".gz":
             shutil.copy2(ini_src, ini_out)
         else:
             with ini_src.open("rb") as f_in, ini_out.open("wb") as f_out:
-                subprocess.run(["xz", "-9", "-c"], stdin=f_in, stdout=f_out, check=True)
-        staged.append("initramfs.cpio.xz")
+                subprocess.run(["gzip", "-9", "-c"], stdin=f_in, stdout=f_out, check=True)
+        staged.append("initramfs.cpio.gz")
 
     mesa_out = assets_dir / "ps4-mesa.tar.xz"
     if mesa_out.exists():
