@@ -11,7 +11,6 @@ default_assets = [
     "bzImage",
     "initramfs.cpio.gz",
     "bootargs.txt",
-    "vram.txt",
     "linux.elf",
     "multiboot.bin",
     "ps4-mesa.tar.xz",
