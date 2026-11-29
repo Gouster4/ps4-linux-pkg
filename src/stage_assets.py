@@ -59,19 +59,22 @@ elif mode == "boot-inputs":
 elif mode == "multiboot-assets":
     assets_dir = pathlib.Path(sys.argv[2])
     dl_dir = pathlib.Path(sys.argv[3])
-    vram = sys.argv[4]
-    krn_name = sys.argv[5]
-    baikal_krn_name = sys.argv[6]
-    ini_name = sys.argv[7]
-    mesa_tarball = sys.argv[8]
-    mb_bin_src = sys.argv[9] if len(sys.argv) > 9 else ""
-    fetched_raw = sys.argv[10] if len(sys.argv) > 10 else ""
+    krn_name = sys.argv[4] if len(sys.argv) > 4 else ""
+    baikal_krn_name = sys.argv[5] if len(sys.argv) > 5 else ""
+    ini_name = sys.argv[6] if len(sys.argv) > 6 else ""
+    mesa_tarball = sys.argv[7] if len(sys.argv) > 7 else ""
+    mb_bin_src = sys.argv[8] if len(sys.argv) > 8 else ""
+    fetched_raw = sys.argv[9] if len(sys.argv) > 9 else ""
 
     assets_dir.mkdir(parents=True, exist_ok=True)
     staged = []
 
     (assets_dir / "linux.elf").write_bytes(b"")
     staged.append("linux.elf")
+
+    vram_file = assets_dir / "vram.txt"
+    if vram_file.exists():
+        vram_file.unlink()
 
     # Remove stale staged .bin files before staging current set
     for old_bin in assets_dir.glob("*.bin"):
@@ -103,9 +106,6 @@ elif mode == "multiboot-assets":
 
     (assets_dir / "data-gib.txt").write_text("32\n", encoding="utf-8")
     staged.append("data-gib.txt")
-
-    (assets_dir / "vram.txt").write_text(f"{vram}\n", encoding="utf-8")
-    staged.append("vram.txt")
 
     if (assets_dir / "bootargs.txt").is_file():
         staged.append("bootargs.txt")
