@@ -17,12 +17,20 @@ rel_py = rel / "build-release.py"
 if rel_py.exists():
     txt = rel_py.read_text(encoding="utf-8")
     txt = re.sub(r"[^\n]*embed-payload\.py[^\n]*\n", "", txt)
+    txt = re.sub(r"[^\n]*build-kexec\.py[^\n]*\n", "", txt)
+    txt = txt.replace(
+        "json.loads((b/'kexec-build.json').read_text())",
+        "json.loads((b/'kexec-build.json').read_text()) if (b/'kexec-build.json').exists() else {}",
+    )
+
     if has_baikal:
         assets_tuple = "{'data-gib.txt','bzImage','bzImage-baikal','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
     else:
         assets_tuple = "{'data-gib.txt','bzImage','initramfs.cpio.xz','bootargs.txt','vram.txt','linux.elf','ps4-mesa.tar.xz'}"
-        txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "'bzImage',", txt)
-        txt = re.sub(r",\s*([\]\)\}])", r"\1", txt)
+        # Cleanly remove bzImage-baikal from literals without duplicating bzImage or altering unrelated commas
+        txt = re.sub(r",?\s*['\"]bzImage-baikal['\"]", "", txt)
+        txt = re.sub(r"['\"]bzImage-baikal['\"]\s*,?", "", txt)
+
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
     txt = re.sub(
         r"assert\s+digest\(a\.assets/'initramfs\.cpio\.xz'\)\s*==[^\n]+",
@@ -31,6 +39,7 @@ if rel_py.exists():
     )
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
     txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
+    txt = txt.replace("name='Android-TV-for-PS4.pkg'", "name='Linux-PS4.pkg'")
     rel_py.write_text(txt, encoding="utf-8")
 
 if not has_baikal:
