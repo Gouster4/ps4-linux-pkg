@@ -42,6 +42,7 @@ echo "Using config file: ${CFG_FILE}"
 read_kv() {
   local key="$1"
   awk -F= -v k="$key" '
+    /^[[:space:]]*\[/ { next }
     $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
       val = substr($0, index($0, "=") + 1)
       gsub(/^[[:space:]\r\n]+|[[:space:]\r\n]+$/, "", val)
@@ -52,22 +53,33 @@ read_kv() {
   ' "${CFG_FILE}"
 }
 
+RAW_ID=$(read_kv "id")
 VRAM=$(read_kv "vram")
-APP_ID=$(read_kv "id")
 APP_NAME=$(read_kv "name")
 CONTENT_ID=$(read_kv "content_id")
 
 : "${VRAM:?Error: vram is missing in ${CFG_FILE}}"
-: "${APP_ID:?Error: id is missing in ${CFG_FILE}}"
+: "${RAW_ID:?Error: id is missing in ${CFG_FILE}}"
 : "${APP_NAME:?Error: name is missing in ${CFG_FILE}}"
 
+if [ "${#RAW_ID}" -eq 36 ]; then
+  CONTENT_ID="${RAW_ID}"
+  after_dash="${RAW_ID#*-}"
+  title_seg="${after_dash%%_*}"
+  APP_ID="${title_seg:0:9}"
+else
+  APP_ID="${RAW_ID}"
+  [ -z "${CONTENT_ID}" ] && CONTENT_ID="IV0000-${APP_ID}_00-PS4LINUXMB000000"
+fi
+
 if [ "${#APP_ID}" -ne 9 ]; then
-  echo "Error: PS4 TITLE_ID must be exactly 9 characters (got '${APP_ID}')"
+  echo "Error: Derived PS4 TITLE_ID must be 9 characters (got '${APP_ID}' from '${RAW_ID}')"
   exit 1
 fi
 
-if [ -z "${CONTENT_ID}" ]; then
-  CONTENT_ID="IV0000-${APP_ID}_00-PS4LINUXMB0000"
+if [ "${#CONTENT_ID}" -ne 36 ]; then
+  echo "Error: PS4 CONTENT_ID must be 36 characters (got '${CONTENT_ID}', len=${#CONTENT_ID})"
+  exit 1
 fi
 
 PKG_INSTALL_DIR="/user/app/${APP_ID}"
