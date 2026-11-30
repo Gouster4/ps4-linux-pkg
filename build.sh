@@ -44,6 +44,11 @@ eval "$(python3 "${SRC_DIR}/read_ini.py" "${CFG_FILE}" "${MB_BOOT_PARENT}" "${MB
 # --- 2. Clone source repos & pinned PS4 SDKs ---
 [ -d "${WORK_DIR}/android-tv-ps4/.git" ] || git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git "${WORK_DIR}/android-tv-ps4"
 
+if [ -d "${REPO_DIR}/artwork" ]; then
+  mkdir -p "${ATV_REL}/artwork"
+  cp -rf "${REPO_DIR}/artwork"/. "${ATV_REL}/artwork"/
+fi
+
 [ -d "${WORK_DIR}/libjbc/.git" ] || git clone https://github.com/sleirsgoevy/ps4-libjbc.git "${WORK_DIR}/libjbc"
 git -C "${WORK_DIR}/libjbc" checkout --detach 4dd18714fa7af7e15813d6a11537b60bb8c6f79c
 
@@ -385,10 +390,10 @@ MB_BIN_SRC="${LOADER:-${LOADER_1402:-}}"
 if [ -z "${MB_BIN_SRC}" ] || [ ! -s "${MB_BIN_SRC}" ]; then
   MB_BIN_SRC=$(
     find "${MB_DL_DIR}" -maxdepth 1 -type f -name "*.bin" -size +0c -printf '%f\t%p\n' 2>/dev/null \
-      | awk -F'\t' '{ print length($1) "\t" tolower($1) "\t" $2 }' \
-      | sort -k1,1n -k2,2 \
-      | head -n 1 \
-      | cut -f3-
+    | awk -F'\t' '{ print length($1) "\t" tolower($1) "\t" $2 }' \
+    | sort -k1,1n -k2,2 \
+    | head -n 1 \
+    | cut -f3-
   )
 fi
 
@@ -411,7 +416,7 @@ eval "$(python3 "${SRC_DIR}/stage_assets.py" multiboot-assets \
   "${MB_INI_NAME:-}" \
   "${MESA_TARBALL:-}" \
   "${MB_BIN_SRC}" \
-  "${MB_FETCHED_ASSETS:-}")"
+  "${MB_FETCHED\_ASSETS:-}")"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
