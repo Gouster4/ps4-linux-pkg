@@ -338,7 +338,7 @@ fi
 download_mb_asset "${MB_KRN_URL:-}" "${MB_KRN_NAME:-}"
 download_mb_asset "${MB_BAIKAL_KRN_URL:-}" "${MB_BAIKAL_KRN_NAME:-}"
 download_mb_asset "${MB_INI_URL:-}" "${MB_INI_NAME:-}"
-download_mb_asset "${MB_BARGS\_URL:-}" "${MB_BARGS_NAME:-}"
+download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
 download_mb_asset "${MB_MESA_URL:-}" "${MB_MESA_NAME:-}"
 
 [ -z "${LOADER}" ] && [ -n "${MB_LDR_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_LDR_NAME}" ] && LOADER="${MB_DL_DIR}/${MB_LDR_NAME}"
