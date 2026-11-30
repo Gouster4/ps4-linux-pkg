@@ -5,6 +5,9 @@ rel = pathlib.Path(sys.argv[1])
 app_id, content_id, app_name = sys.argv[2:5]
 has_baikal = sys.argv[5] == "1"
 manifest_path = pathlib.Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else None
+pkg_version = sys.argv[7].strip() if len(sys.argv) > 7 and sys.argv[7].strip() else "01.00"
+if not re.fullmatch(r"\d{2}\.\d{2}", pkg_version):
+    pkg_version = "01.00"
 
 _file_digest_shim = """import hashlib as _linux_hashlib
 if not hasattr(_linux_hashlib, "file_digest"):
@@ -54,6 +57,8 @@ if prep_py.exists():
     ptxt = re.sub(r"'CONTENT_ID'\s*:\s*'[^']*'", f"'CONTENT_ID':'{content_id}'", ptxt)
     ptxt = re.sub(r"'TITLE_ID'\s*:\s*'[^']*'", f"'TITLE_ID':'{app_id}'", ptxt)
     ptxt = re.sub(r"'TITLE'\s*:\s*'[^']*'", f"'TITLE':'{app_name}'", ptxt)
+    ptxt = re.sub(r"'APP_VER'\s*:\s*'[^']*'", f"'APP_VER':'{pkg_version}'", ptxt)
+    ptxt = re.sub(r"'VERSION'\s*:\s*'[^']*'", f"'VERSION':'{pkg_version}'", ptxt)
     ptxt = ptxt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
     ptxt = re.sub(r"\bATVX13001\b", app_id, ptxt)
     ptxt = ptxt.replace("Android TV for PS4", app_name)
@@ -120,11 +125,13 @@ if rel_py.exists():
         txt,
     )
 
-    # Align expected asset set, metadata, and output PKG name
+    # Align expected asset set, metadata, version, and output PKG name
     txt = re.sub(r"expected_assets\s*=\s*\{[^}]+\}", f"expected_assets={assets_tuple}", txt)
     txt = txt.replace("initramfs.cpio.xz", "initramfs.cpio.gz")
     txt = re.sub(r"\bcid\s*=\s*'[^']*'", f"cid={content_id!r}", txt)
     txt = re.sub(r"\('TITLE'\s*,\s*'[^']*'\)", f"('TITLE',{app_name!r})", txt)
+    txt = re.sub(r"\('APP_VER'\s*,\s*'[^']*'\)", f"('APP_VER',{pkg_version!r})", txt)
+    txt = re.sub(r"\('VERSION'\s*,\s*'[^']*'\)", f"('VERSION',{pkg_version!r})", txt)
     txt = txt.replace("Android TV for PS4", app_name)
     txt = txt.replace("Android TV", app_name)
     txt = txt.replace("IV0000-ATVX13001_00-PS4ANDROIDTV0000", content_id)
