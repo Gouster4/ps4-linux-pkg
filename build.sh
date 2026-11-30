@@ -390,10 +390,10 @@ MB_BIN_SRC="${LOADER:-${LOADER_1402:-}}"
 if [ -z "${MB_BIN_SRC}" ] || [ ! -s "${MB_BIN_SRC}" ]; then
   MB_BIN_SRC=$(
     find "${MB_DL_DIR}" -maxdepth 1 -type f -name "*.bin" -size +0c -printf '%f\t%p\n' 2>/dev/null \
-    | awk -F'\t' '{ print length($1) "\t" tolower($1) "\t" $2 }' \
-    | sort -k1,1n -k2,2 \
-    | head -n 1 \
-    | cut -f3-
+      | awk -F'\t' '{ print length($1) "\t" tolower($1) "\t" $2 }' \
+      | sort -k1,1n -k2,2 \
+      | head -n 1 \
+      | cut -f3-
   )
 fi
 
@@ -416,7 +416,7 @@ eval "$(python3 "${SRC_DIR}/stage_assets.py" multiboot-assets \
   "${MB_INI_NAME:-}" \
   "${MESA_TARBALL:-}" \
   "${MB_BIN_SRC}" \
-  "${MB_FETCHED\_ASSETS:-}")"
+  "${MB_FETCHED_ASSETS:-}")"
 
 [ -f "${REPO_DIR}/icon0.png" ] && cp "${REPO_DIR}/icon0.png" "${ATV_REL}/artwork/icon0.png"
 [ -f "${REPO_DIR}/pic1.png" ] && cp "${REPO_DIR}/pic1.png" "${ATV_REL}/artwork/pic1.png"
