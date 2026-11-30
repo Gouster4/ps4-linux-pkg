@@ -11,6 +11,8 @@ LOADER="${LOADER:-}"
 LOADER_1402="${LOADER_1402:-}"
 MESA_TARBALL="${MESA_TARBALL:-}"
 PINNED_PAYLOAD_ELF="${PINNED_PAYLOAD_ELF:-}"
+PKG_VERSION="${PKG_VERSION:-01.00}"
+PKG_RELEASE_NOTES_FILE="${PKG_RELEASE_NOTES_FILE:-}"
 
 MB_DL_DIR="${WORK_DIR}/multiboot-release-dl"
 ATV_REL="${WORK_DIR}/android-tv-ps4/releases/release-1.0"
@@ -336,7 +338,7 @@ fi
 download_mb_asset "${MB_KRN_URL:-}" "${MB_KRN_NAME:-}"
 download_mb_asset "${MB_BAIKAL_KRN_URL:-}" "${MB_BAIKAL_KRN_NAME:-}"
 download_mb_asset "${MB_INI_URL:-}" "${MB_INI_NAME:-}"
-download_mb_asset "${MB_BARGS_URL:-}" "${MB_BARGS_NAME:-}"
+download_mb_asset "${MB_BARGS\_URL:-}" "${MB_BARGS_NAME:-}"
 download_mb_asset "${MB_MESA_URL:-}" "${MB_MESA_NAME:-}"
 
 [ -z "${LOADER}" ] && [ -n "${MB_LDR_NAME:-}" ] && [ -f "${MB_DL_DIR}/${MB_LDR_NAME}" ] && LOADER="${MB_DL_DIR}/${MB_LDR_NAME}"
@@ -429,7 +431,7 @@ copy_from_src "${SRC_DIR}/build-payload.py" "${ATV_REL}/build-payload.py" 1
 chmod +x "${ATV_REL}/build-payload.py"
 
 python3 "${SRC_DIR}/patch_build.py" id-and-paths "${WORK_DIR}" "${APP_ID}" "${APP_NAME}" "${CONTENT_ID}" "${PKG_INSTALL_DIR}" "${MULTIBOOT_DIR}"
-python3 "${SRC_DIR}/patch_release_meta.py" "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}" "${ASSETS_DIR}/staged-assets.json"
+python3 "${SRC_DIR}/patch_release_meta.py" "${ATV_REL}" "${APP_ID}" "${CONTENT_ID}" "${APP_NAME}" "${HAS_BAIKAL_KERNEL}" "${ASSETS_DIR}/staged-assets.json" "${PKG_VERSION}"
 
 python3 "${ATV_REL}/prepare-build.py" \
   --sdk "${OO_PS4_TOOLCHAIN}" \
@@ -453,10 +455,11 @@ python3 "${ATV_REL}/build-release.py" \
   --build "${WORK_DIR}/package" \
   --output "${WORK_DIR}/dist"
 
-rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+rm -f "${PKG_OUT_DIR}/Android-TV-for-PS4.pkg" "${PKG_OUT_DIR}/Linux-PS4.pkg" "${PKG_OUT_DIR}/release-notes.md"
 BUILT_PKG=$(find "${WORK_DIR}/dist" -type f -name "*.pkg" -size +0c | head -n 1 || true)
 if [ -n "${BUILT_PKG}" ] && [ -f "${BUILT_PKG}" ]; then
   cp -f "${BUILT_PKG}" "${PKG_OUT_DIR}/Linux-PS4.pkg"
+  [ -n "${PKG_RELEASE_NOTES_FILE}" ] && [ -f "${PKG_RELEASE_NOTES_FILE}" ] && cp -f "${PKG_RELEASE_NOTES_FILE}" "${PKG_OUT_DIR}/release-notes.md"
   ls -lh "${PKG_OUT_DIR}/Linux-PS4.pkg"
 else
   echo "Warning: No .pkg file was produced."
