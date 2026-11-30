@@ -41,14 +41,25 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.decide.outputs.should_run }}
+      pkg_version: ${{ steps.decide.outputs.pkg_version }}
+      prev_version: ${{ steps.decide.outputs.prev_version }}
       mb_sha: ${{ steps.fingerprint.outputs.mb_sha }}
+      mb_tag: ${{ steps.fingerprint.outputs.mb_tag }}
+      prev_mb_sha: ${{ steps.decide.outputs.prev_mb_sha }}
       atv_sha: ${{ steps.fingerprint.outputs.atv_sha }}
+      atv_tag: ${{ steps.fingerprint.outputs.atv_tag }}
+      prev_atv_sha: ${{ steps.decide.outputs.prev_atv_sha }}
+      loc_sha: ${{ steps.fingerprint.outputs.loc_sha }}
+      repo_sha: ${{ steps.fingerprint.outputs.repo_sha }}
+      prev_repo_sha: ${{ steps.decide.outputs.prev_repo_sha }}
       combined_sig: ${{ steps.fingerprint.outputs.combined_sig }}
+      release_body: ${{ steps.notes.outputs.release_body }}
     steps:
       - name: Checkout user repository
         uses: actions/checkout@v4
         with:
           path: repo
+          fetch-depth: 0
 
       - name: Fingerprint relevant files in ps4-multiboot, android-tv-ps4, and repo
         id: fingerprint
@@ -58,8 +69,14 @@ jobs:
           rm -rf work
           mkdir -p work
 
-          git clone --depth 1 https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
-          git clone --depth 1 https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
+          git clone https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
+          git clone https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
+
+          MB_SHA=$(git -C work/ps4-multiboot rev-parse HEAD)
+          ATV_SHA=$(git -C work/android-tv-ps4 rev-parse HEAD)
+          REPO_SHA=$(git -C repo rev-parse HEAD)
+          MB_TAG=$(git -C work/ps4-multiboot describe --tags --always)
+          ATV_TAG=$(git -C work/android-tv-ps4 describe --tags --always)
 
           hash_paths() {
             local base="$1"
@@ -75,8 +92,8 @@ jobs:
             } | sha256sum | awk '{print $1}'
           }
 
-          MB_SHA=$(hash_paths "work/ps4-multiboot" "Makefile" "config" "payload" "scripts" "initramfs" "overlay")
-          ATV_SHA=$(hash_paths "work/android-tv-ps4" "releases/release-1.0/build-release.py" "releases/release-1.0/prepare-build.py" "releases/release-1.0/build-payload.py" "releases/release-1.0/build-kexec.py" "releases/release-1.0/embed-payload.py" "releases/release-1.0/source" "releases/release-1.0/helpers")
+          MB_FILES_SHA=$(hash_paths "work/ps4-multiboot" "Makefile" "config" "payload" "scripts" "initramfs" "overlay")
+          ATV_FILES_SHA=$(hash_paths "work/android-tv-ps4" "releases/release-1.0/build-release.py" "releases/release-1.0/prepare-build.py" "releases/release-1.0/build-payload.py" "releases/release-1.0/build-kexec.py" "releases/release-1.0/embed-payload.py" "releases/release-1.0/source" "releases/release-1.0/helpers")
 
           LOC_SHA=$(
             {
@@ -91,12 +108,18 @@ jobs:
             } | sha256sum | awk '{print $1}'
           )
 
-          COMBINED_SIG="mb=${MB_SHA}:atv=${ATV_SHA}:loc=${LOC_SHA}"
-          echo "mb_sha=${MB_SHA}" >> "$GITHUB_OUTPUT"
-          echo "atv_sha=${ATV_SHA}" >> "$GITHUB_OUTPUT"
-          echo "combined_sig=${COMBINED_SIG}" >> "$GITHUB_OUTPUT"
+          COMBINED_SIG="mb=${MB_FILES_SHA}:atv=${ATV_FILES_SHA}:loc=${LOC_SHA}"
+          {
+            echo "mb_sha=${MB_SHA}"
+            echo "mb_tag=${MB_TAG}"
+            echo "atv_sha=${ATV_SHA}"
+            echo "atv_tag=${ATV_TAG}"
+            echo "loc_sha=${LOC_SHA}"
+            echo "repo_sha=${REPO_SHA}"
+            echo "combined_sig=${COMBINED_SIG}"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Decide whether to run build
+      - name: Query latest release from Gouster4/ps4-linux-pkg and compute next version
         id: decide
         shell: bash
         env:
@@ -107,17 +130,223 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          gh release list --repo "$REPO" --limit 30 --json tagName,name,body,publishedAt > /tmp/latest_releases.json
+
+          python3 - <<'PY' > /tmp/version_state.env
+import json, pathlib, re, shlex
+
+raw = json.loads(pathlib.Path("/tmp/latest_releases.json").read_text(encoding="utf-8"))
+releases = raw if isinstance(raw, list) else []
+
+last_sig = ""
+last_ver = ""
+prev_mb_sha = ""
+prev_atv_sha = ""
+prev_repo_sha = ""
+
+for r in releases:
+    body = r.get("body") or ""
+    tag = r.get("tagName") or ""
+    name = r.get("name") or ""
+
+    if not last_sig:
+        m = re.search(r"pkg-sig:([^\s]+)", body)
+        if m:
+            last_sig = m.group(1).strip()
+
+    if not last_ver:
+        for candidate in (body, name, tag):
+            m = re.search(r"pkg-ver:(\d{2}\.\d{2})", candidate) or re.search(r"\bv?(\d{2}\.\d{2})\b", candidate)
+            if m:
+                last_ver = m.group(1)
+                break
+
+    if not prev_mb_sha:
+        m = re.search(r"mb-sha:([0-9a-f]{7,40})", body)
+        if m:
+            prev_mb_sha = m.group(1)
+
+    if not prev_atv_sha:
+        m = re.search(r"atv-sha:([0-9a-f]{7,40})", body)
+        if m:
+            prev_atv_sha = m.group(1)
+
+    if not prev_repo_sha:
+        m = re.search(r"repo-sha:([0-9a-f]{7,40})", body)
+        if m:
+            prev_repo_sha = m.group(1)
+
+    if last_sig and last_ver and prev_mb_sha and prev_atv_sha and prev_repo_sha:
+        break
+
+if not last_ver:
+    next_ver = "01.00"
+else:
+    major, minor = map(int, last_ver.split("."))
+    if minor >= 99:
+        major += 1
+        minor = 0
+    else:
+        minor += 1
+    next_ver = f"{major:02d}.{minor:02d}"
+
+for k, v in [
+    ("LAST_SIG", last_sig),
+    ("PREV_VERSION", last_ver),
+    ("PKG_VERSION", next_ver),
+    ("PREV_MB_SHA", prev_mb_sha),
+    ("PREV_ATV_SHA", prev_atv_sha),
+    ("PREV_REPO_SHA", prev_repo_sha),
+]:
+    print(f"{k}={shlex.quote(v)}")
+PY
+
+          source /tmp/version_state.env
+
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "${FORCE_INPUT:-false}" = "true" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            exit 0
+            SHOULD_RUN="true"
+          elif [ "${COMBINED_SIG}" != "${LAST_SIG:-}" ]; then
+            SHOULD_RUN="true"
+          else
+            SHOULD_RUN="false"
           fi
 
-          LAST_SIG=$(gh release list --repo "$REPO" --limit 10 --json body --jq '.[].body' | grep -oE 'pkg-sig:[^[:space:]]+' | head -n 1 | cut -d: -f2- || true)
-          if [ "$COMBINED_SIG" != "$LAST_SIG" ]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-          fi
+          {
+            echo "should_run=${SHOULD_RUN}"
+            echo "pkg_version=${PKG_VERSION}"
+            echo "prev_version=${PREV_VERSION:-none}"
+            echo "prev_mb_sha=${PREV_MB_SHA:-}"
+            echo "prev_atv_sha=${PREV_ATV_SHA:-}"
+            echo "prev_repo_sha=${PREV_REPO_SHA:-}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build release info and changelog across multiboot, android-tv-ps4, and repo
+        id: notes
+        if: steps.decide.outputs.should_run == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKG_VERSION: ${{ steps.decide.outputs.pkg_version }}
+          PREV_VERSION: ${{ steps.decide.outputs.prev_version }}
+          MB_SHA: ${{ steps.fingerprint.outputs.mb_sha }}
+          MB_TAG: ${{ steps.fingerprint.outputs.mb_tag }}
+          PREV_MB_SHA: ${{ steps.decide.outputs.prev_mb_sha }}
+          ATV_SHA: ${{ steps.fingerprint.outputs.atv_sha }}
+          ATV_TAG: ${{ steps.fingerprint.outputs.atv_tag }}
+          PREV_ATV_SHA: ${{ steps.decide.outputs.prev_atv_sha }}
+          LOC_SHA: ${{ steps.fingerprint.outputs.loc_sha }}
+          REPO_SHA: ${{ steps.fingerprint.outputs.repo_sha }}
+          PREV_REPO_SHA: ${{ steps.decide.outputs.prev_repo_sha }}
+          COMBINED_SIG: ${{ steps.fingerprint.outputs.combined_sig }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/release_body.md
+import json, os, subprocess, urllib.request
+
+pkg_ver = os.environ["PKG_VERSION"]
+prev_ver = os.environ.get("PREV_VERSION", "none")
+mb_sha = os.environ["MB_SHA"]
+mb_tag = os.environ["MB_TAG"]
+prev_mb_sha = os.environ.get("PREV_MB_SHA", "")
+atv_sha = os.environ["ATV_SHA"]
+atv_tag = os.environ["ATV_TAG"]
+prev_atv_sha = os.environ.get("PREV_ATV_SHA", "")
+loc_sha = os.environ["LOC_SHA"]
+repo_sha = os.environ["REPO_SHA"]
+prev_repo_sha = os.environ.get("PREV_REPO_SHA", "")
+combined_sig = os.environ["COMBINED_SIG"]
+gh_token = os.environ.get("GH_TOKEN", "")
+
+def gh_get_json(url: str):
+    headers = {"Accept": "application/vnd.github+json"}
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+def latest_release_label(repo_slug: str, fallback: str) -> str:
+    try:
+        rels = gh_get_json(f"https://api.github.com/repos/{repo_slug}/releases?per_page=5")
+        if isinstance(rels, list) and rels:
+            r = rels[0]
+            return f"{r.get('tag_name') or r.get('name') or fallback} ({r.get('name') or ''})".strip()
+    except Exception:
+        pass
+    return fallback
+
+mb_rel_info = latest_release_label("blue0x1/ps4-multiboot", mb_tag)
+atv_rel_info = latest_release_label("odiecay/android-tv-ps4", atv_tag)
+
+def git_commits_between(repo_dir: str, old_sha: str, new_sha: str, limit: int = 25):
+    try:
+        if old_sha and old_sha != new_sha:
+            # Verify old_sha exists in history
+            chk = subprocess.run(
+                ["git", "-C", repo_dir, "cat-file", "-e", f"{old_sha}^{{commit}}"],
+                capture_output=True, text=True
+            )
+            if chk.returncode == 0:
+                out = subprocess.check_output(
+                    ["git", "-C", repo_dir, "log", f"{old_sha}..{new_sha}", f"-n{limit}", "--pretty=format:- `%h` %s (%an)"],
+                    text=True
+                ).strip()
+                return out.splitlines() if out else []
+        out = subprocess.check_output(
+            ["git", "-C", repo_dir, "log", f"-n{min(limit, 10)}", "--pretty=format:- `%h` %s (%an)"],
+            text=True
+        ).strip()
+        return [f"{line} *(baseline)*" for line in out.splitlines()] if out else []
+    except Exception:
+        return []
+
+mb_changes = git_commits_between("work/ps4-multiboot", prev_mb_sha, mb_sha)
+atv_changes = git_commits_between("work/android-tv-ps4", prev_atv_sha, atv_sha)
+repo_changes = git_commits_between("repo", prev_repo_sha, repo_sha)
+
+lines = [
+    f"## Linux-PS4 PKG v{pkg_ver}",
+    "",
+    "### Components & Versions",
+    f"- **PKG Version:** `{pkg_ver}` (previous: `{prev_ver}`)",
+    f"- **PS4 Multiboot (`blue0x1/ps4-multiboot`):** release `{mb_rel_info}`, commit `{mb_sha[:12]}`",
+    f"- **Android TV PS4 Upstream (`odiecay/android-tv-ps4`):** release `{atv_rel_info}`, commit `{atv_sha[:12]}`",
+    f"- **Packaging Repo (`Gouster4/ps4-linux-pkg`):** commit `{repo_sha[:12]}` (`loc_sha={loc_sha[:12]}`)",
+    "",
+    f"### Changelog (`{prev_ver}` -> `{pkg_ver}`)",
+    "",
+    "#### `blue0x1/ps4-multiboot`",
+]
+lines.extend(mb_changes if mb_changes else ["- No new commits recorded since last release."])
+
+lines.extend([
+    "",
+    "#### `odiecay/android-tv-ps4` (Upstream Packaging Base)",
+])
+lines.extend(atv_changes if atv_changes else ["- No new commits recorded since last release."])
+
+lines.extend([
+    "",
+    "#### `Gouster4/ps4-linux-pkg` (Repository & Build Patches)",
+])
+lines.extend(repo_changes if repo_changes else ["- No new commits recorded since last release."])
+
+lines.extend([
+    "",
+    "---",
+    f"pkg-ver:{pkg_ver}",
+    f"pkg-sig:{combined_sig}",
+    f"mb-sha:{mb_sha}",
+    f"atv-sha:{atv_sha}",
+    f"repo-sha:{repo_sha}",
+])
+print("\n".join(lines))
+PY
+          {
+            echo "release_body<<EOF_REL_NOTES"
+            cat /tmp/release_body.md
+            echo "EOF_REL_NOTES"
+          } >> "$GITHUB_OUTPUT"
 
   build-and-release:
     needs: check-changes
@@ -147,8 +376,13 @@ jobs:
           WORK_DIR: ${{ github.workspace }}/work
           SDK_URL: ${{ inputs.sdk_url }}
           GH_TOKEN: ${{ github.token }}
+          PKG_VERSION: ${{ needs.check-changes.outputs.pkg_version }}
+          PKG_RELEASE_NOTES_FILE: ${{ github.workspace }}/release_body.md
         run: |
           set -euo pipefail
+          cat <<'EOF_NOTES' > "${GITHUB_WORKSPACE}/release_body.md"
+          ${{ needs.check-changes.outputs.release_body }}
+          EOF_NOTES
           chmod +x "${REPO_DIR}/build.sh"
           "${REPO_DIR}/build.sh"
           if [ -s "${WORK_DIR}/pkg-out/Linux-PS4.pkg" ]; then
@@ -188,9 +422,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         if: success() && steps.build_pkg.outputs.has_pkg == 'true'
         with:
-          tag_name: multiboot-${{ needs.check-changes.outputs.mb_sha }}
-          name: PS4 Multiboot PKG (${{ steps.cfg.outputs.app_name }})
-          body: |
-            Automated PS4 Multiboot PKG build.
-            pkg-sig:${{ needs.check-changes.outputs.combined_sig }}
+          tag_name: v${{ needs.check-changes.outputs.pkg_version }}
+          name: PS4 Multiboot PKG v${{ needs.check-changes.outputs.pkg_version }} (${{ steps.cfg.outputs.app_name }})
+          body: ${{ needs.check-changes.outputs.release_body }}
           files: work/pkg-out/Linux-PS4.pkg
