@@ -24,3 +24,9 @@ Install a ready-to-launch PS4 Linux Multiboot PKG directly on your jailbroken Pl
 ## Credits & Acknowledgments
 
 Built by adapting the **[android-tv-ps4](https://github.com/odiecay/android-tv-ps4)** PS4 launcher/PKG workflow to boot **[PS4 Multiboot](https://github.com/blue0x1/ps4-multiboot)** by Chokri Hammedi (`blue0x1`), using the **[Strawberry](https://gitlab.com/rmuxnet/linux)** PS4 Linux kernel, **[Mesa](https://mesa3d.org/)**, **[ps4-payload-sdk](https://github.com/Scene-Collective/ps4-payload-sdk)**, **[ps4-libjbc](https://github.com/sleirsgoevy/ps4-libjbc)**, and **[GoldHEN](https://github.com/GoldHEN/GoldHEN)**.
+
+## Info & Donations
+
+* **How it's made:** Built primarily using AI-assisted patching with manual adjustments and testing. It repurposes the AndroidTV for PS4 package by replacing the Android files with PS4 Multiboot and updating the graphics and build scripts.
+* **Maintenance:** Automated via GitHub Actions; only major upstream updates may occasionally require patch adjustments.
+* **Donations:** Not accepted here. If you'd like to contribute, please support the original developers listed in the **Credits** section—they did the complex foundational work.
