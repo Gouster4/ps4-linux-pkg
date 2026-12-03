@@ -4,9 +4,8 @@ import json, pathlib, shlex, sys
 rels = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
 rels = rels if isinstance(rels, list) else []
 
-base_candidates = []
-v1402_candidates = []
-bin_assets = {}
+base_bins = []
+v1402_bins = []
 krn_u = krn_n = ""
 baikal_krn_u = baikal_krn_n = ""
 ini_u = ini_n = ""
@@ -20,6 +19,14 @@ def record_asset(name, url):
         fetched_names.append(name)
 
 
+def select_bin(items: list[tuple[str, str]]) -> tuple[str, str]:
+    if not items:
+        return "", ""
+    gaming = [x for x in items if "-gaming" in x[0].lower()]
+    pool = gaming if gaming else items
+    return pool[0]
+
+
 for r in rels:
     for a in (r.get("assets") or []):
         name = a.get("name", "")
@@ -28,13 +35,10 @@ for r in rels:
         if not name or not url:
             continue
         if name.endswith(".bin"):
-            record_asset(name, url)
-            if name not in bin_assets:
-                bin_assets[name] = url
-            if "14.02" in name or "1402" in name:
-                v1402_candidates.append((len(name), low, name, url))
+            if "14.02" in low or "1402" in low:
+                v1402_bins.append((name, url))
             elif "2048mb" in low or low.startswith("linux-"):
-                base_candidates.append((len(name), low, name, url))
+                base_bins.append((name, url))
         elif ("mesa" in low) and name.endswith(".tar.xz") and not mesa_u:
             mesa_u, mesa_n = url, name
             record_asset(name, url)
@@ -51,11 +55,15 @@ for r in rels:
             bargs_u, bargs_n = url, name
             record_asset(name, url)
 
-v1402_candidates.sort(key=lambda item: (item[0], item[1]))
-base_candidates.sort(key=lambda item: (item[0], item[1]))
+base_n, base_u = select_bin(base_bins)
+v1402_n, v1402_u = select_bin(v1402_bins)
 
-v1402_n, v1402_u = (v1402_candidates[0][2], v1402_candidates[0][3]) if v1402_candidates else ("", "")
-base_n, base_u = (base_candidates[0][2], base_candidates[0][3]) if base_candidates else ("", "")
+bin_assets = {}
+for n, u in ((base_n, base_u), (v1402_n, v1402_u)):
+    if n and u:
+        record_asset(n, u)
+        bin_assets[n] = u
+
 bin_lines = "\n".join(f"{n}|{u}" for n, u in bin_assets.items())
 
 for k, v in [
