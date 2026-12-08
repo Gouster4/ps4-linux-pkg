@@ -7,10 +7,6 @@ on:
         description: "Force build and release even if relevant files have not changed"
         type: boolean
         default: false
-      sdk_url:
-        description: "Optional override URL to a .tar.gz / .tar.xz / .zip OpenOrbis PS4 toolchain archive"
-        type: string
-        default: ""
   schedule:
     - cron: "0 8 * * *"
   push:
@@ -43,9 +39,9 @@ jobs:
       should_run: ${{ steps.decide.outputs.should_run }}
       pkg_version: ${{ steps.decide.outputs.pkg_version }}
       prev_version: ${{ steps.decide.outputs.prev_version }}
-      mb_sha: ${{ steps.fingerprint.outputs.mb_sha }}
-      mb_tag: ${{ steps.fingerprint.outputs.mb_tag }}
-      prev_mb_sha: ${{ steps.decide.outputs.prev_mb_sha }}
+      mb_rel_tag: ${{ steps.fingerprint.outputs.mb_rel_tag }}
+      mb_rel_id: ${{ steps.fingerprint.outputs.mb_rel_id }}
+      prev_mb_rel_tag: ${{ steps.decide.outputs.prev_mb_rel_tag }}
       atv_sha: ${{ steps.fingerprint.outputs.atv_sha }}
       atv_tag: ${{ steps.fingerprint.outputs.atv_tag }}
       prev_atv_sha: ${{ steps.decide.outputs.prev_atv_sha }}
@@ -61,21 +57,59 @@ jobs:
           path: repo
           fetch-depth: 0
 
-      - name: Fingerprint relevant files in ps4-multiboot, android-tv-ps4, and repo
+      - name: Fingerprint ps4-multiboot release, android-tv-ps4, and repo
         id: fingerprint
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           rm -rf work
           mkdir -p work
 
-          git clone https://github.com/blue0x1/ps4-multiboot.git work/ps4-multiboot
+          # Query latest non-draft release from blue0x1/ps4-multiboot (no git clone)
+          gh api "repos/blue0x1/ps4-multiboot/releases?per_page=10" > /tmp/mb_releases.json
+          cat <<'PYEOF' > /tmp/parse_mb_release.py
+          import hashlib
+          import json
+          import pathlib
+          import shlex
+
+          rels = json.loads(pathlib.Path("/tmp/mb_releases.json").read_text(encoding="utf-8"))
+          rel = next((r for r in rels if isinstance(r, dict) and not r.get("draft")), None)
+
+          if not rel:
+              raise SystemExit("No published release found for blue0x1/ps4-multiboot")
+
+          rel_id = str(rel.get("id") or "")
+          rel_tag = (rel.get("tag_name") or rel.get("name") or rel_id).strip()
+          published_at = rel.get("published_at") or ""
+
+          assets = sorted(
+              (
+                  f"{a.get('name', '')}:{a.get('id', '')}:{a.get('size', '')}:{a.get('updated_at', '')}"
+                  for a in (rel.get("assets") or [])
+                  if isinstance(a, dict)
+              )
+          )
+          sig_material = f"{rel_id}|{rel_tag}|{published_at}|" + "|".join(assets)
+          mb_rel_sig = hashlib.sha256(sig_material.encode("utf-8")).hexdigest()
+
+          for k, v in [
+              ("MB_REL_ID", rel_id),
+              ("MB_REL_TAG", rel_tag),
+              ("MB_REL_SIG", mb_rel_sig),
+          ]:
+              print(f"{k}={shlex.quote(v)}")
+          PYEOF
+
+          python3 /tmp/parse_mb_release.py > /tmp/mb_rel.env
+          source /tmp/mb_rel.env
+
           git clone https://github.com/odiecay/android-tv-ps4.git work/android-tv-ps4
 
-          MB_SHA=$(git -C work/ps4-multiboot rev-parse HEAD)
           ATV_SHA=$(git -C work/android-tv-ps4 rev-parse HEAD)
           REPO_SHA=$(git -C repo rev-parse HEAD)
-          MB_TAG=$(git -C work/ps4-multiboot describe --tags --always)
           ATV_TAG=$(git -C work/android-tv-ps4 describe --tags --always)
 
           hash_paths() {
@@ -92,7 +126,6 @@ jobs:
             } | sha256sum | awk '{print $1}'
           }
 
-          MB_FILES_SHA=$(hash_paths "work/ps4-multiboot" "Makefile" "config" "payload" "scripts" "initramfs" "overlay")
           ATV_FILES_SHA=$(hash_paths "work/android-tv-ps4" "releases/release-1.0/build-release.py" "releases/release-1.0/prepare-build.py" "releases/release-1.0/build-payload.py" "releases/release-1.0/build-kexec.py" "releases/release-1.0/embed-payload.py" "releases/release-1.0/source" "releases/release-1.0/helpers")
 
           LOC_SHA=$(
@@ -108,10 +141,10 @@ jobs:
             } | sha256sum | awk '{print $1}'
           )
 
-          COMBINED_SIG="mb=${MB_FILES_SHA}:atv=${ATV_FILES_SHA}:loc=${LOC_SHA}"
+          COMBINED_SIG="mb-rel=${MB_REL_SIG}:atv=${ATV_FILES_SHA}:loc=${LOC_SHA}"
           {
-            echo "mb_sha=${MB_SHA}"
-            echo "mb_tag=${MB_TAG}"
+            echo "mb_rel_tag=${MB_REL_TAG}"
+            echo "mb_rel_id=${MB_REL_ID}"
             echo "atv_sha=${ATV_SHA}"
             echo "atv_tag=${ATV_TAG}"
             echo "loc_sha=${LOC_SHA}"
@@ -143,7 +176,7 @@ jobs:
 
           last_sig = ""
           last_ver = ""
-          prev_mb_sha = ""
+          prev_mb_rel_tag = ""
           prev_atv_sha = ""
           prev_repo_sha = ""
 
@@ -166,10 +199,10 @@ jobs:
                           last_ver = m.group(1)
                           break
 
-              if not prev_mb_sha:
-                  m = re.search(r"mb-sha:([0-9a-f]{7,40})", body)
+              if not prev_mb_rel_tag:
+                  m = re.search(r"mb-rel:([^\s]+)", body)
                   if m:
-                      prev_mb_sha = m.group(1)
+                      prev_mb_rel_tag = m.group(1).strip()
 
               if not prev_atv_sha:
                   m = re.search(r"atv-sha:([0-9a-f]{7,40})", body)
@@ -181,7 +214,7 @@ jobs:
                   if m:
                       prev_repo_sha = m.group(1)
 
-              if last_sig and last_ver and prev_mb_sha and prev_atv_sha and prev_repo_sha:
+              if last_sig and last_ver and prev_mb_rel_tag and prev_atv_sha and prev_repo_sha:
                   break
 
           if not last_ver:
@@ -199,7 +232,7 @@ jobs:
               ("LAST_SIG", last_sig),
               ("PREV_VERSION", last_ver),
               ("PKG_VERSION", next_ver),
-              ("PREV_MB_SHA", prev_mb_sha),
+              ("PREV_MB_REL_TAG", prev_mb_rel_tag),
               ("PREV_ATV_SHA", prev_atv_sha),
               ("PREV_REPO_SHA", prev_repo_sha),
           ]:
@@ -221,7 +254,7 @@ jobs:
             echo "should_run=${SHOULD_RUN}"
             echo "pkg_version=${PKG_VERSION}"
             echo "prev_version=${PREV_VERSION:-none}"
-            echo "prev_mb_sha=${PREV_MB_SHA:-}"
+            echo "prev_mb_rel_tag=${PREV_MB_REL_TAG:-}"
             echo "prev_atv_sha=${PREV_ATV_SHA:-}"
             echo "prev_repo_sha=${PREV_REPO_SHA:-}"
           } >> "$GITHUB_OUTPUT"
@@ -234,9 +267,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PKG_VERSION: ${{ steps.decide.outputs.pkg_version }}
           PREV_VERSION: ${{ steps.decide.outputs.prev_version }}
-          MB_SHA: ${{ steps.fingerprint.outputs.mb_sha }}
-          MB_TAG: ${{ steps.fingerprint.outputs.mb_tag }}
-          PREV_MB_SHA: ${{ steps.decide.outputs.prev_mb_sha }}
+          MB_REL_TAG: ${{ steps.fingerprint.outputs.mb_rel_tag }}
+          MB_REL_ID: ${{ steps.fingerprint.outputs.mb_rel_id }}
+          PREV_MB_REL_TAG: ${{ steps.decide.outputs.prev_mb_rel_tag }}
           ATV_SHA: ${{ steps.fingerprint.outputs.atv_sha }}
           ATV_TAG: ${{ steps.fingerprint.outputs.atv_tag }}
           PREV_ATV_SHA: ${{ steps.decide.outputs.prev_atv_sha }}
@@ -250,14 +283,15 @@ jobs:
           cat <<'PYEOF' > /tmp/build_notes.py
           import json
           import os
+          import pathlib
           import subprocess
           import urllib.request
 
           pkg_ver = os.environ["PKG_VERSION"]
           prev_ver = os.environ.get("PREV_VERSION", "none")
-          mb_sha = os.environ["MB_SHA"]
-          mb_tag = os.environ["MB_TAG"]
-          prev_mb_sha = os.environ.get("PREV_MB_SHA", "")
+          mb_rel_tag = os.environ["MB_REL_TAG"]
+          mb_rel_id = os.environ["MB_REL_ID"]
+          prev_mb_rel_tag = os.environ.get("PREV_MB_REL_TAG", "")
           atv_sha = os.environ["ATV_SHA"]
           atv_tag = os.environ["ATV_TAG"]
           prev_atv_sha = os.environ.get("PREV_ATV_SHA", "")
@@ -279,14 +313,34 @@ jobs:
               try:
                   rels = gh_get_json(f"https://api.github.com/repos/{repo_slug}/releases?per_page=5")
                   if isinstance(rels, list) and rels:
-                      r = rels[0]
-                      return f"{r.get('tag_name') or r.get('name') or fallback} ({r.get('name') or ''})".strip()
+                      r = next((x for x in rels if isinstance(x, dict) and not x.get("draft")), rels[0])
+                      tag = r.get("tag_name") or fallback
+                      title = r.get("name") or ""
+                      return f"{tag} ({title})".strip() if title and title != tag else tag
               except Exception:
                   pass
               return fallback
 
-          mb_rel_info = latest_release_label("blue0x1/ps4-multiboot", mb_tag)
+          mb_rel_info = latest_release_label("blue0x1/ps4-multiboot", mb_rel_tag)
           atv_rel_info = latest_release_label("odiecay/android-tv-ps4", atv_tag)
+
+          mb_release_notes = []
+          try:
+              mb_rels = json.loads(pathlib.Path("/tmp/mb_releases.json").read_text(encoding="utf-8"))
+              cur_rel = next((r for r in mb_rels if isinstance(r, dict) and not r.get("draft")), None)
+              if cur_rel:
+                  if prev_mb_rel_tag and prev_mb_rel_tag != mb_rel_tag:
+                      mb_release_notes.append(f"- Updated release: `{prev_mb_rel_tag}` -> `{mb_rel_tag}`")
+                  elif not prev_mb_rel_tag:
+                      mb_release_notes.append(f"- Release `{mb_rel_tag}` *(baseline)*")
+                  else:
+                      mb_release_notes.append(f"- No new release (`{mb_rel_tag}`)")
+                  rel_body = (cur_rel.get("body") or "").strip()
+                  if rel_body:
+                      for line in rel_body.splitlines()[:15]:
+                          mb_release_notes.append(f"  {line}")
+          except Exception:
+              pass
 
           def git_commits_between(repo_dir: str, old_sha: str, new_sha: str, limit: int = 25):
               try:
@@ -310,7 +364,6 @@ jobs:
               except Exception:
                   return []
 
-          mb_changes = git_commits_between("work/ps4-multiboot", prev_mb_sha, mb_sha)
           atv_changes = git_commits_between("work/android-tv-ps4", prev_atv_sha, atv_sha)
           repo_changes = git_commits_between("repo", prev_repo_sha, repo_sha)
 
@@ -319,15 +372,15 @@ jobs:
               "",
               "### Components & Versions",
               f"- **PKG Version:** `{pkg_ver}` (previous: `{prev_ver}`)",
-              f"- **PS4 Multiboot (`blue0x1/ps4-multiboot`):** release `{mb_rel_info}`, commit `{mb_sha[:12]}`",
+              f"- **PS4 Multiboot (`blue0x1/ps4-multiboot`):** release `{mb_rel_info}` (id `{mb_rel_id}`)",
               f"- **Android TV PS4 Upstream (`odiecay/android-tv-ps4`):** release `{atv_rel_info}`, commit `{atv_sha[:12]}`",
               f"- **Packaging Repo (`Gouster4/ps4-linux-pkg`):** commit `{repo_sha[:12]}` (`loc_sha={loc_sha[:12]}`)",
               "",
               f"### Changelog (`{prev_ver}` -> `{pkg_ver}`)",
               "",
-              "#### `blue0x1/ps4-multiboot`",
+              "#### `blue0x1/ps4-multiboot` (Release)",
           ]
-          lines.extend(mb_changes if mb_changes else ["- No new commits recorded since last release."])
+          lines.extend(mb_release_notes if mb_release_notes else ["- No new release recorded since last build."])
 
           lines.extend([
               "",
@@ -346,7 +399,7 @@ jobs:
               "---",
               f"pkg-ver:{pkg_ver}",
               f"pkg-sig:{combined_sig}",
-              f"mb-sha:{mb_sha}",
+              f"mb-rel:{mb_rel_tag}",
               f"atv-sha:{atv_sha}",
               f"repo-sha:{repo_sha}",
           ])
@@ -386,7 +439,6 @@ jobs:
         env:
           REPO_DIR: ${{ github.workspace }}/repo
           WORK_DIR: ${{ github.workspace }}/work
-          SDK_URL: ${{ inputs.sdk_url }}
           GH_TOKEN: ${{ github.token }}
           PKG_VERSION: ${{ needs.check-changes.outputs.pkg_version }}
           PKG_RELEASE_NOTES_FILE: ${{ github.workspace }}/release_body.md
